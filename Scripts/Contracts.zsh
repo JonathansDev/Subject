@@ -57,20 +57,30 @@ print -l -- '// swift-tools-version: 6.2' 'import PackageDescription' '' \
   $targets '    ]' ')' >| $package/Package.swift
 
 # Maps a scratch path back to the repository's own.
-source_path() { # scratch path
-  local file=${1#$package/}
+source_path() { # scratch path; the compiler may name it under /private
+  local file=${${1#/private}#$package/}
   [[ $file == Sources/(#b)([^/]##)/* ]] && file=Contracts/$match[1].swift
   print -r -- $file
 }
 
-# Compiler diagnostics without the source lines the compiler prints under them.
+# Compiler diagnostics without the source lines the compiler prints under them, its colours and
+# links, or the command lines of failed compiler runs.
 diagnostics() { # file
-  local line
+  local line esc=$'\e'
   local -A seen
   for line in ${(f)"$(<$1)"}; do
+    line=${line//${esc}\[[0-9;]#m/}
+    line=${line//${esc}\]8;;[^${esc}]#${esc}\\/}
+    line=${line#\`- }
     if [[ $line == (#b)(/[^:]##.swift)(:<->:<->: (error|warning|note): *) ]]; then
       line=$(source_path $match[1])$match[2]
-    elif [[ $line != error:\ * ]]; then
+    elif [[ $line == macro\ expansion\ [^:]##:<->:<->:\ (error|warning):\ * ]]; then
+      :
+    elif [[ $line == (#b)error:\ SwiftCompile\ *\ (/[^ ]##.swift)\ failed* ]]; then
+      line="error: could not compile $(source_path $match[1])"
+    elif [[ $line == error:\ * ]]; then
+      line=${line%% Command line:*}
+    else
       continue
     fi
     (( ${+seen[$line]} )) && continue
