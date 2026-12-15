@@ -1,0 +1,4 @@
+Sources/FugueText
+Contracts/FugueText.swift
+Tests/FugueTextTests
+Benchmarks/FugueText

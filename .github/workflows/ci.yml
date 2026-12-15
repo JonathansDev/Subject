@@ -1,0 +1,47 @@
+# Fugue's only CI setup; FugueCheck's spec says what it runs. It runs only in a public Phase
+# repository, never in the private Fugue repository. The log is public: steps print only diagnostics
+# and rule numbers, and the full output is sealed and kept as an artifact (Scripts/Read-Log.zsh).
+
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: Contracts
+    if: contains(fromJSON('["Subject", "Answer", "Countersubject", "Episode", "Stretto", "Coda"]'), github.event.repository.name)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open the sealed core
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: printf '%s\n' "$FUGUE_KEY" | zsh Scripts/Open-Core.zsh
+      - name: Contracts
+        run: zsh Scripts/Contracts.zsh "$RUNNER_TEMP/Contracts.log"
+      - name: Seal the log
+        if: always()
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          [ -f "$RUNNER_TEMP/Contracts.log" ] || exit 0
+          printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal Log "$RUNNER_TEMP/Contracts.log" "$RUNNER_TEMP/Contracts.sealed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: Contracts log
+          path: ${{ runner.temp }}/Contracts.sealed
+          if-no-files-found: ignore
+          retention-days: 30
