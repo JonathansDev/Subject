@@ -130,6 +130,8 @@ rule_label() { # function name
   (( ${#numbers} > 1 )) && print -rn -- "$best rules ${(j:, :)numbers}" || print -rn -- "$best rule $numbers"
 }
 
+# What every body in Contracts/*.swift stops the program with.
+contract_stop='This is a contract, not the module.'
 failures=0
 typeset -A counted
 for id in $tests; do
@@ -145,7 +147,9 @@ for id in $tests; do
   swift test --package-path $package --skip-build --disable-xctest --filter $pattern >| $work/test.txt 2>&1
   passed=$(( $? == 0 ))
   { print "== $id"; cat $work/test.txt } >> $log
-  if [[ $(<$work/test.txt) != *"Test $function_name("*") started"* ]]; then
+  # A parameterized test whose arguments come from a contract stops before it starts.
+  output=$(<$work/test.txt)
+  if [[ $output != *"Test $function_name("*") started"* && ( $passed == 1 || $output != *"Fatal error: $contract_stop"* ) ]]; then
     print "Did not run: $label"
     (( failures++ ))
   elif (( passed )); then
