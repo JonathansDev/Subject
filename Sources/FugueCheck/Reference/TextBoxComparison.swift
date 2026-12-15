@@ -224,7 +224,6 @@ private final class TextBoxDriver {
 
     init(start: String) {
         let manager = UndoManager()
-        manager.groupsByEvent = false
         manager.levelsOfUndo = 0
         let delegate = TextBoxUndoDelegate(undoManager: manager)
         let view = makeReferenceTextView(text: "")
@@ -273,32 +272,33 @@ private final class TextBoxDriver {
     func apply(_ step: ScriptStep, commands: [String: String]) throws {
         switch step {
         case .type(let inserted), .commitInput(let inserted):
-            performUndoable {
-                textView.insertText(inserted, replacementRange: NSRange(location: NSNotFound, length: 0))
-            }
+            textView.insertText(inserted, replacementRange: NSRange(location: NSNotFound, length: 0))
+            closeOpenUndoGroups()
             selectionIsBackward = false
             preferredColumn = nil
         case .paste(let inserted):
             textView.breakUndoCoalescing()
+            closeOpenUndoGroups()
             let range = textView.selectedRange()
             if !inserted.isEmpty || range.length > 0 {
-                performUndoable {
-                    if textView.shouldChangeText(in: range, replacementString: inserted) {
-                        textView.replaceCharacters(in: range, with: inserted)
-                        textView.didChangeText()
-                    }
+                if textView.shouldChangeText(in: range, replacementString: inserted) {
+                    textView.replaceCharacters(in: range, with: inserted)
+                    textView.didChangeText()
                 }
             }
             textView.breakUndoCoalescing()
+            closeOpenUndoGroups()
             selectionIsBackward = false
             preferredColumn = nil
         case .move(let direction):
             applyMove(direction)
+            closeOpenUndoGroups()
         case .select(let newSelections):
             guard newSelections.count == 1, let selection = newSelections.first else {
                 throw TextBoxComparisonError.unsupportedSelectionCount(newSelections.count)
             }
             textView.breakUndoCoalescing()
+            closeOpenUndoGroups()
             let nsRange = UTF16CharacterBridge.utf16Range(for: selection, in: textView.string)
             textView.setSelectedRange(nsRange)
             selectionIsBackward = selection.anchor > selection.head
@@ -307,13 +307,13 @@ private final class TextBoxDriver {
             throw TextBoxComparisonError.multipleSelectionsNotSupported
         case .command(let name, _):
             let action = try selector(for: name, commands: commands)
-            performUndoable {
-                textView.doCommand(by: action)
-            }
+            textView.doCommand(by: action)
+            closeOpenUndoGroups()
             selectionIsBackward = false
             preferredColumn = nil
         case .undo:
             textView.breakUndoCoalescing()
+            closeOpenUndoGroups()
             if undoManager.canUndo {
                 undoManager.undo()
             }
@@ -321,6 +321,7 @@ private final class TextBoxDriver {
             preferredColumn = nil
         case .redo:
             textView.breakUndoCoalescing()
+            closeOpenUndoGroups()
             if undoManager.canRedo {
                 undoManager.redo()
             }
@@ -336,6 +337,7 @@ private final class TextBoxDriver {
             throw TextBoxComparisonError.unsupportedSelectionCount(selections.count)
         }
         textView.breakUndoCoalescing()
+        closeOpenUndoGroups()
         undoManager.disableUndoRegistration()
         textView.string = text
         let nsRange = UTF16CharacterBridge.utf16Range(for: selection, in: text)
@@ -357,10 +359,10 @@ private final class TextBoxDriver {
         return action
     }
 
-    private func performUndoable(_ body: () -> Void) {
-        undoManager.beginUndoGrouping()
-        body()
-        undoManager.endUndoGrouping()
+    private func closeOpenUndoGroups() {
+        while undoManager.groupingLevel > 0 {
+            undoManager.endUndoGrouping()
+        }
     }
 
     private func applyMove(_ direction: CaretMove) {
