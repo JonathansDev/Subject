@@ -1,9 +1,9 @@
+// Stub declarations matching Contracts/FugueCheck.swift; run(_:makeTarget:) stops with fatalError.
+
 public enum ScriptInput: Hashable, Sendable {
     case typing, paste, confirmedInput
 }
 
-/// The module under test. The script holds the selections, so every call brings them and takes the
-/// moved ones back.
 @MainActor
 public protocol ScriptTarget: AnyObject {
     var text: String { get }
@@ -28,7 +28,6 @@ public struct ScriptOutcome: Hashable, Sendable {
     }
 }
 
-/// A step whose expectation was not met. `step` counts from 0.
 public struct ScriptMismatch: Error, Hashable, Sendable {
     public let step: Int
     public let expected: String
@@ -41,7 +40,6 @@ public struct ScriptMismatch: Error, Hashable, Sendable {
     }
 }
 
-/// Runs from one caret at position 0. Throws `ScriptMismatch` at the first expectation not met.
 @MainActor
 public func run<Target: ScriptTarget>(
     _ script: Script, makeTarget: @MainActor (String) -> Target

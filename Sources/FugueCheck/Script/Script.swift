@@ -1,6 +1,7 @@
+// Stub declarations matching Contracts/FugueCheck.swift; encoded() and init(decoding:) stop with fatalError.
+
 import Foundation
 
-/// A selection the script holds, in characters. `anchor == head` is a caret.
 public struct ScriptSelection: Hashable, Sendable, Codable {
     public var anchor: Int
     public var head: Int
@@ -24,7 +25,6 @@ public enum ScriptValue: Hashable, Sendable, Codable {
     case range(Range<Int>)
 }
 
-/// Moves by character or by logical line; up and down keep the column where the line is long enough.
 public enum CaretMove: String, Hashable, Sendable, Codable, CaseIterable {
     case left, right, up, down, lineStart, lineEnd, documentStart, documentEnd
 }
@@ -32,7 +32,6 @@ public enum CaretMove: String, Hashable, Sendable, Codable, CaseIterable {
 public enum ScriptStep: Hashable, Sendable, Codable {
     case type(String)
     case paste(String)
-    /// Text an input method has confirmed.
     case commitInput(String)
     case move(CaretMove)
     case select([ScriptSelection])
@@ -54,7 +53,6 @@ public struct Script: Hashable, Sendable, Codable {
         self.steps = steps
     }
 
-    /// The JSON file an error report carries.
     public func encoded() throws -> Data { fatalError("Unimplemented") }
     public init(decoding data: Data) throws { fatalError("Unimplemented") }
 }

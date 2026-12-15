@@ -1,8 +1,7 @@
 import Foundation
 
-/// Protects the rule tests Claude wrote. Compares every file under a `Rules/` folder with the
-/// fingerprints CI got from the Actions variable, and the rule tests that passed before with those
-/// that pass now.
+/// Compares every file under a `Rules/` folder against a SHA-256 fingerprint list, and compares the
+/// rule tests that passed before with those that pass now.
 enum RulesCommand {
     static func run(_ arguments: [String]) throws -> CommandResult {
         let options = try Arguments(

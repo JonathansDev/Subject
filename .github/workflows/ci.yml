@@ -7,7 +7,7 @@
 #   merge     pull requests into main, on xcode-27 and macos-26; both are required checks
 #   complete  once a day when main has new commits, and by hand for a Phase's acceptance
 #             (input `acceptance`), on xcode-27 and macos-26; the daily run is not a required check
-# The seeds follow the tier through FUGUE_TIER: quick and merge use fixed seeds, complete draws new ones.
+# FUGUE_TIER carries the tier name (quick, merge or complete) into the build and test environment.
 
 name: CI
 
@@ -133,6 +133,7 @@ jobs:
           FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
         run: printf '%s\n' "$FUGUE_KEY" | zsh Scripts/Open-Core.zsh
       - name: Prepare
+        id: prepare
         run: |
           cat > "$RUNNER_TEMP/helpers.zsh" <<'HELPERS'
           setopt extended_glob
@@ -199,7 +200,7 @@ jobs:
           print "FUGUE_CI=$PWD/.build/release/FugueCI" >> "$GITHUB_ENV"
 
       - name: Dependencies
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           if ! swift package describe --type json > "$RUNNER_TEMP/package.json" 2> "$RUNNER_TEMP/describe.txt"; then
@@ -229,8 +230,10 @@ jobs:
               ($targets[] | select(.type == "library") | select(.name != "FugueCheck") | .name as $name
                 | (layers)[$name] as $layer
                 | if $layer == null then "\($name) is in none of the five layers."
-                  else ((.target_dependencies // [])[] | select(((layers)[.] // 0) > $layer)
-                    | "\($name) (layer \($layer)) depends on \(.) (layer \((layers)[.])), a layer above it.")
+                  else ((.target_dependencies // [])[] | . as $dep | (layers)[$dep] as $depLayer
+                    | if $depLayer == null then "\($name) depends on \($dep), which is not in any layer."
+                      elif $depLayer > $layer then "\($name) (layer \($layer)) depends on \($dep) (layer \($depLayer)), a layer above it."
+                      else empty end)
                   end)
             ] | .[]
           JQ
@@ -244,27 +247,28 @@ jobs:
           print "No outside dependencies, FugueCheck is only used by tests, and every module depends only on its own layer or below."
 
       - name: Build FugueCI
-        if: ${{ !cancelled() }}
+        id: buildtool
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           quiet_build "FugueCI build" swift build -c release --product FugueCI
 
       - name: FugueCI platform
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           check_folders platform
           print "Code for one system version stays in Platform folders."
 
       - name: FugueCI translations
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           check_folders translations
           print "Every string has its Traditional Chinese."
 
       - name: FugueCI coverage
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         run: |
           flags=()
           if [[ $ACCEPTANCE == true ]]; then flags+=(--acceptance); fi
@@ -272,7 +276,7 @@ jobs:
             --ci .github/workflows/ci.yml $flags
 
       - name: Previous results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/previous"
           runs=(${(f)"$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status success --limit 10 --json databaseId --jq '.[].databaseId' || true)"})
@@ -288,7 +292,7 @@ jobs:
 
       - name: Release build
         id: release
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           quiet_build "Release build" swift build -c release
@@ -296,7 +300,7 @@ jobs:
 
       - name: Test build
         id: testbuild
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           quiet_build "Test build" swift build --build-tests
@@ -346,7 +350,7 @@ jobs:
           print "${#tests} tests ran and $failed did not pass; FugueCI rules and the report say which rules."
 
       - name: FugueCI rules
-        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.buildtool.outcome == 'success' && steps.tests.outcome == 'success' }}
         env:
           RULE_FINGERPRINTS: ${{ vars.RULE_FINGERPRINTS }}
         run: |
@@ -381,7 +385,7 @@ jobs:
           print "$(wc -l < "$RUNNER_TEMP/measurements.txt" | tr -d ' ') measurements."
 
       - name: FugueCI report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         env:
           QUICK_TARGET_SECONDS: ${{ vars.QUICK_TARGET_SECONDS }}
         run: |

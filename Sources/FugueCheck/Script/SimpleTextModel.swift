@@ -1,5 +1,5 @@
-/// A plain model for FugueCheck's own tests. Typing joins one undo step until the caret is moved, a
-/// paste is a step of its own, and its one command is `deleteBackward`.
+// Stub declarations matching Contracts/FugueCheck.swift; every member stops with fatalError.
+
 @MainActor
 public final class SimpleTextModel: ScriptTarget {
     public init(_ text: String) { fatalError("Unimplemented") }

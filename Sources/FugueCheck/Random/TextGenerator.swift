@@ -1,10 +1,8 @@
-/// Every size limit of the generators and of shrinking, in one place.
+// Stub declarations matching Contracts/FugueCheck.swift; every executable body stops with fatalError.
+
 public struct GeneratorLimits: Sendable, Equatable {
-    /// Characters in an ordinary text.
     public var textCharacters: Int
-    /// Characters in a large one: an extremely long line, or more than 10,000 lines.
     public var largeCharacters: Int
-    /// The share of large texts, between 0 and 1.
     public var largeShare: Double
     public var shrinkSteps: Int
 
