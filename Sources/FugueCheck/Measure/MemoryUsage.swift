@@ -8,7 +8,7 @@ enum MemoryUsage {
             MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size
         )
         let capacity = Int(count)
-        let status: kern_return_t = unsafe withUnsafeMutablePointer(to: &info) { pointer in
+        let status: kern_return_t = withUnsafeMutablePointer(to: &info) { pointer in
             unsafe pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) { rebound in
                 unsafe task_info(task_self_trap(), task_flavor_t(TASK_VM_INFO), rebound, &count)
             }

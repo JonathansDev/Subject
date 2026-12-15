@@ -196,11 +196,6 @@ private func makeReferenceTextView(text: String) -> NSTextView {
     textView.isAutomaticDataDetectionEnabled = false
     textView.smartInsertDeleteEnabled = false
     textView.usesFindBar = false
-    textView.textContainer?.containerSize = NSSize(
-        width: CGFloat.greatestFiniteMagnitude,
-        height: CGFloat.greatestFiniteMagnitude
-    )
-    textView.textContainer?.widthTracksTextView = false
     textView.string = text
     return textView
 }
