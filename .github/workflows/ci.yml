@@ -1,18 +1,34 @@
 # Fugue's only CI setup; FugueCheck's spec says what it runs. It runs only in a public Phase
 # repository, never in the private Fugue repository. The log is public: steps print only diagnostics
 # and rule numbers, and the full output is sealed and kept as an artifact (Scripts/Read-Log.zsh).
+#
+# Three tiers (FugueCheck rule 12), all in the `checks` job below:
+#   quick     every push, on xcode-27 only
+#   merge     pull requests into main, on xcode-27 and macos-26; both are required checks
+#   complete  once a day when main has new commits, and by hand for a Phase's acceptance
+#             (input `acceptance`), on xcode-27 and macos-26; the daily run is not a required check
+# The seeds follow the tier through FUGUE_TIER: quick and merge use fixed seeds, complete draws new ones.
 
 name: CI
 
 on:
   push:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 2 * * *'
   workflow_dispatch:
+    inputs:
+      acceptance:
+        description: 'Phase acceptance: a coverage gap, a rule test that never passed or a failing new-seed input fails the run'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -45,3 +61,394 @@ jobs:
           path: ${{ runner.temp }}/Contracts.sealed
           if-no-files-found: ignore
           retention-days: 30
+
+  plan:
+    name: Plan
+    if: contains(fromJSON('["Subject", "Answer", "Countersubject", "Episode", "Stretto", "Coda"]'), github.event.repository.name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      tier: ${{ steps.plan.outputs.tier }}
+      runners: ${{ steps.plan.outputs.runners }}
+      acceptance: ${{ steps.plan.outputs.acceptance }}
+    steps:
+      - name: Plan the tier
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ACCEPTANCE: ${{ inputs.acceptance }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          acceptance=false
+          case "$EVENT" in
+            push) tier=quick; runners='["xcode-27"]' ;;
+            pull_request) tier=merge; runners='["xcode-27","macos-26"]' ;;
+            *) tier=complete; runners='["xcode-27","macos-26"]' ;;
+          esac
+          if [ "$EVENT" = schedule ]; then
+            since=$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            count=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&since=$since&per_page=1" --jq 'length')
+            [ "$count" -gt 0 ] || run=false
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$ACCEPTANCE" = true ]; then acceptance=true; fi
+          {
+            echo "run=$run"
+            echo "tier=$tier"
+            echo "runners=$runners"
+            echo "acceptance=$acceptance"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tier $tier, run $run, acceptance $acceptance"
+
+  checks:
+    name: ${{ needs.plan.outputs.tier == 'quick' && 'Quick' || (needs.plan.outputs.tier == 'merge' && 'Merge' || 'Complete') }} (${{ matrix.runner }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ needs.plan.outputs.tier == 'complete' && 360 || 120 }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.plan.outputs.runners) }}
+    defaults:
+      run:
+        shell: zsh -e -o pipefail {0}
+    env:
+      TIER: ${{ needs.plan.outputs.tier }}
+      FUGUE_TIER: ${{ needs.plan.outputs.tier }}
+      ACCEPTANCE: ${{ needs.plan.outputs.acceptance }}
+      GH_TOKEN: ${{ github.token }}
+      # What a build diagnostic looks like; nothing else of the compiler's output reaches the public log.
+      DIAGNOSTICS: '^([^ ]+\.swift:[0-9]+:[0-9]+: (error|warning): |error: )'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open the sealed core
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: printf '%s\n' "$FUGUE_KEY" | zsh Scripts/Open-Core.zsh
+      - name: Prepare
+        run: |
+          cat > "$RUNNER_TEMP/helpers.zsh" <<'HELPERS'
+          setopt extended_glob
+          log=$RUNNER_TEMP/Checks.log
+
+          # Runs a build command. Its whole output goes to the log file that CI seals; a failure prints only
+          # the compiler's diagnostics (file:line:column: error: message), never source lines.
+          quiet_build() { # label command...
+            local label=$1 out=$RUNNER_TEMP/build-output.txt
+            shift
+            print "== $label" >> $log
+            if "$@" > $out 2>&1; then
+              cat $out >> $log
+              return 0
+            fi
+            cat $out >> $log
+            print "$label failed:"
+            { grep -E "$DIAGNOSTICS" $out || true } | sed -e "s|$PWD/||g" -e 's/ Command line:.*//' | awk '!seen[$0]++'
+            return 1
+          }
+
+          # The specs whose modules Scripts/Core-Paths seals.
+          sealed_specs() {
+            local line
+            for line in ${(f)"$(<Scripts/Core-Paths)"}; do
+              if [[ $line == Tests/(#b)([A-Za-z]##)Tests ]]; then print -r -- $match[1]; fi
+            done
+            return 0
+          }
+
+          # The folders of Scripts/Core-Paths that hold sources.
+          sealed_folders() {
+            local line
+            for line in ${(f)"$(<Scripts/Core-Paths)"}; do
+              if [[ $line == (Sources|Apps)/* ]]; then print -r -- $line; fi
+            done
+            return 0
+          }
+
+          # --sealed <Spec> for every sealed spec, in the array sealed_flags.
+          sealed_flags=()
+          for spec in $(sealed_specs); do sealed_flags+=(--sealed $spec); done
+
+          # Runs a FugueCI command on every module folder. A sealed module's findings go only to the log
+          # file; the public log gets their number.
+          check_folders() { # command
+            local command=$1 folder output line failures=0
+            local -a sealed=($(sealed_folders))
+            for folder in Sources/*(/N) Apps/*(/N); do
+              if output=$($FUGUE_CI $command $folder); then continue; fi
+              failures=1
+              { print "== $command $folder"; print -r -- $output } >> $log
+              if (( ${sealed[(Ie)$folder]} )); then
+                print "$folder: ${#${(f)output}} findings; the sealed log lists them."
+              else
+                for line in ${(f)output}; do print -r -- "$folder/$line"; done
+              fi
+            done
+            return $failures
+          }
+          HELPERS
+          : >> "$RUNNER_TEMP/rules-private.txt"
+          : >> "$RUNNER_TEMP/failed-ids.txt"
+          print "FUGUE_CI=$PWD/.build/release/FugueCI" >> "$GITHUB_ENV"
+
+      - name: Dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          if ! swift package describe --type json > "$RUNNER_TEMP/package.json" 2> "$RUNNER_TEMP/describe.txt"; then
+            cat "$RUNNER_TEMP/describe.txt" >> $log
+            print "The package does not load:"
+            { grep -E "$DIAGNOSTICS" "$RUNNER_TEMP/describe.txt" || true } | sed "s|$PWD/||g"
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/dependencies.jq" <<'JQ'
+          def layers: {
+            FugueText: 1, FugueCommands: 1, FugueDiff: 1, FugueFiles: 1, FugueProcess: 1,
+            FugueLanguage: 2, FugueLSP: 2,
+            FugueVersion: 3, FugueGit: 3,
+            FugueView: 4, FugueUI: 4, FugueAssist: 4,
+            FugueExtensions: 5, FugueMCP: 5, FugueSystem: 5, FugueReport: 5, FugueFeedback: 5
+          };
+          (.targets // []) as $targets
+          | [
+              (if ((.dependencies // []) | length) > 0 then "The package has outside dependencies." else empty end),
+              ($targets[] | select(((.product_dependencies // []) | length) > 0) | "\(.name) uses an outside product."),
+              ($targets[] | select(.name == "FugueCheck" or .name == "FugueCI")
+                | select(((.target_dependencies // []) | length) > 0)
+                | "\(.name) depends on \(.target_dependencies | join(", ")), and it may depend on no module."),
+              ($targets[] | select(.type != "test") | select((.target_dependencies // []) | index("FugueCheck"))
+                | "\(.name) is not a test target but depends on FugueCheck."),
+              ((.products // [])[] | select((.targets // []) | index("FugueCheck")) | "FugueCheck is part of the product \(.name)."),
+              ($targets[] | select(.type == "library") | select(.name != "FugueCheck") | .name as $name
+                | (layers)[$name] as $layer
+                | if $layer == null then "\($name) is in none of the five layers."
+                  else ((.target_dependencies // [])[] | select(((layers)[.] // 0) > $layer)
+                    | "\($name) (layer \($layer)) depends on \(.) (layer \((layers)[.])), a layer above it.")
+                  end)
+            ] | .[]
+          JQ
+          print "Targets:"
+          jq -r '.targets[] | "  \(.name) (\(.type))"' "$RUNNER_TEMP/package.json"
+          problems=$(jq -r -f "$RUNNER_TEMP/dependencies.jq" "$RUNNER_TEMP/package.json")
+          if [[ -n $problems ]]; then
+            print -r -- $problems
+            exit 1
+          fi
+          print "No outside dependencies, FugueCheck is only used by tests, and every module depends only on its own layer or below."
+
+      - name: Build FugueCI
+        if: ${{ !cancelled() }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          quiet_build "FugueCI build" swift build -c release --product FugueCI
+
+      - name: FugueCI platform
+        if: ${{ !cancelled() }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          check_folders platform
+          print "Code for one system version stays in Platform folders."
+
+      - name: FugueCI translations
+        if: ${{ !cancelled() }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          check_folders translations
+          print "Every string has its Traditional Chinese."
+
+      - name: FugueCI coverage
+        if: ${{ !cancelled() }}
+        run: |
+          flags=()
+          if [[ $ACCEPTANCE == true ]]; then flags+=(--acceptance); fi
+          $FUGUE_CI coverage --list Coverage/Rules.txt --tests Tests --benchmarks Benchmarks \
+            --ci .github/workflows/ci.yml $flags
+
+      - name: Previous results
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/previous"
+          runs=(${(f)"$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status success --limit 10 --json databaseId --jq '.[].databaseId' || true)"})
+          for id in $runs; do
+            if [[ $id == $GITHUB_RUN_ID ]]; then continue; fi
+            if gh run download $id --repo "$GITHUB_REPOSITORY" --name "Passed tests ${{ matrix.runner }}" --dir "$RUNNER_TEMP/previous" > /dev/null 2>&1; then
+              gh run download $id --repo "$GITHUB_REPOSITORY" --name "Measurements ${{ matrix.runner }}" --dir "$RUNNER_TEMP/previous" > /dev/null 2>&1 || true
+              print "Compared with the last successful run on main."
+              exit 0
+            fi
+          done
+          print "No earlier successful run on main to compare with."
+
+      - name: Release build
+        id: release
+        if: ${{ !cancelled() }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          quiet_build "Release build" swift build -c release
+          print "The release build has no errors and no warnings."
+
+      - name: Test build
+        id: testbuild
+        if: ${{ !cancelled() }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          quiet_build "Test build" swift build --build-tests
+          quiet_build "Test tool build" swift build --product FugueCI
+          print "The tests build."
+
+      - name: Tests
+        id: tests
+        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          list=$RUNNER_TEMP/test-list.txt
+          if ! swift test list --skip-build > $list 2>&1; then
+            { print "== Test list"; cat $list } >> $log
+            print "Could not list the tests; the sealed log says why."
+            exit 1
+          fi
+          { print "== Test list"; cat $list } >> $log
+          tests=(${(M)${(f)"$(<$list)"}:#[A-Za-z]##Tests.*/*})
+          if (( ${#tests} == 0 )); then
+            print "No tests were listed; the sealed log says why."
+            exit 1
+          fi
+          # Every test runs in a process of its own, so a test that stops the program is one failed test
+          # and the others still run. A failed test is not run again.
+          : >| "$RUNNER_TEMP/passed-now.txt"
+          : >| "$RUNNER_TEMP/failed-ids.txt"
+          : >| "$RUNNER_TEMP/failed-names.txt"
+          start=$SECONDS
+          for id in $tests; do
+            name=${${id##*/}%%\(*}
+            pattern=${${${id//./\\.}//\(/\\(}//\)/\\)}
+            succeeded=0
+            if swift test --skip-build --disable-xctest --filter $pattern > "$RUNNER_TEMP/one.txt" 2>&1; then succeeded=1; fi
+            output=$(<"$RUNNER_TEMP/one.txt")
+            { print "== $id"; print -r -- $output } >> $log
+            # A filter that matches nothing also exits with 0, so the test must have started.
+            if (( succeeded )) && [[ $output == *"Test $name("*") started"* ]]; then
+              print -r -- $name >> "$RUNNER_TEMP/passed-now.txt"
+            else
+              print -r -- $id >> "$RUNNER_TEMP/failed-ids.txt"
+              print -r -- $name >> "$RUNNER_TEMP/failed-names.txt"
+            fi
+          done
+          print $(( SECONDS - start )) > "$RUNNER_TEMP/tests-seconds"
+          failed=$(wc -l < "$RUNNER_TEMP/failed-ids.txt" | tr -d ' ')
+          print "${#tests} tests ran and $failed did not pass; FugueCI rules and the report say which rules."
+
+      - name: FugueCI rules
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        env:
+          RULE_FINGERPRINTS: ${{ vars.RULE_FINGERPRINTS }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          print -r -- "$RULE_FINGERPRINTS" > "$RUNNER_TEMP/fingerprints.txt"
+          args=(--tests Tests --fingerprints "$RUNNER_TEMP/fingerprints.txt"
+            --passed-before "$RUNNER_TEMP/previous/passed-now.txt" --passed-now "$RUNNER_TEMP/passed-now.txt")
+          if [[ $ACCEPTANCE == true ]]; then args+=(--acceptance); fi
+          # The first run keeps the names for the gate below; only the second one prints.
+          $FUGUE_CI rules $args > "$RUNNER_TEMP/rules-private.txt" || true
+          $FUGUE_CI rules $args $sealed_flags
+
+      - name: Measurements
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          : >| "$RUNNER_TEMP/measurements.txt"
+          export FUGUE_PREVIOUS_MEASUREMENTS=$RUNNER_TEMP/previous/measurements.txt
+          start=$SECONDS
+          failures=0
+          for benchmark in .build/release/*Benchmarks(N.x); do
+            print "== ${benchmark:t}" >> $log
+            if $benchmark > "$RUNNER_TEMP/one.txt" 2>> $log; then :; else failures=1; fi
+            cat "$RUNNER_TEMP/one.txt" >> "$RUNNER_TEMP/measurements.txt"
+            cat "$RUNNER_TEMP/one.txt" >> $log
+          done
+          print $(( SECONDS - start )) > "$RUNNER_TEMP/measurements-seconds"
+          if (( failures )); then
+            print "A measurement did not finish or missed its target; the report lists them."
+            exit 1
+          fi
+          print "$(wc -l < "$RUNNER_TEMP/measurements.txt" | tr -d ' ') measurements."
+
+      - name: FugueCI report
+        if: ${{ !cancelled() }}
+        env:
+          QUICK_TARGET_SECONDS: ${{ vars.QUICK_TARGET_SECONDS }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          seconds=0
+          for file in tests-seconds measurements-seconds; do
+            if [[ -f $RUNNER_TEMP/$file ]]; then seconds=$(( seconds + $(<"$RUNNER_TEMP/$file") )); fi
+          done
+          case $TIER in
+            quick) target=${QUICK_TARGET_SECONDS:-600} ;;
+            merge) target=3600 ;;
+            *) target=21600 ;;
+          esac
+          [[ -f $log ]] || : >| $log
+          $FUGUE_CI report --log $log --tier $TIER --seconds $seconds --target-seconds $target $sealed_flags | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Gate
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          # A rule test that never passed does not hold back a merge, and one that stopped passing is caught
+          # by FugueCI rules. Any other test that does not pass does.
+          rule_failures=()
+          for line in ${(f)"$(<"$RUNNER_TEMP/rules-private.txt")"}; do
+            if [[ $line == (#b)(*)\ (has\ never\ passed|no\ longer\ passes) ]]; then rule_failures+=($match[1]); fi
+          done
+          sealed_targets=()
+          for spec in $(sealed_specs); do sealed_targets+=(${spec}Tests); done
+          bad=0
+          for id in ${(f)"$(<"$RUNNER_TEMP/failed-ids.txt")"}; do
+            name=${${id##*/}%%\(*}
+            if (( ${rule_failures[(Ie)$name]} )); then continue; fi
+            bad=1
+            target=${id%%.*}
+            if (( ${sealed_targets[(Ie)$target]} )); then
+              print "$target: a test that is not a rule test did not pass; the sealed log says which."
+            else
+              print "Did not pass: $id"
+            fi
+          done
+          if (( bad )); then exit 1; fi
+          print "Every test that did not pass is a rule test that FugueCI rules judged."
+
+      - name: Seal the log
+        if: ${{ always() }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          [[ -f "$RUNNER_TEMP/Checks.log" ]] || exit 0
+          printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal Log "$RUNNER_TEMP/Checks.log" "$RUNNER_TEMP/Checks-${{ matrix.runner }}.sealed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: Checks log ${{ matrix.runner }}
+          path: ${{ runner.temp }}/Checks-${{ matrix.runner }}.sealed
+          if-no-files-found: ignore
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ success() && github.ref == 'refs/heads/main' }}
+        with:
+          name: Passed tests ${{ matrix.runner }}
+          path: ${{ runner.temp }}/passed-now.txt
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ success() && github.ref == 'refs/heads/main' }}
+        with:
+          name: Measurements ${{ matrix.runner }}
+          path: ${{ runner.temp }}/measurements.txt
+          if-no-files-found: ignore
+          retention-days: 90
