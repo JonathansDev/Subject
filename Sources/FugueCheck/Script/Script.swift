@@ -1,5 +1,3 @@
-// Stub declarations matching Contracts/FugueCheck.swift; encoded() and init(decoding:) stop with fatalError.
-
 import Foundation
 
 public struct ScriptSelection: Hashable, Sendable, Codable {
@@ -53,6 +51,15 @@ public struct Script: Hashable, Sendable, Codable {
         self.steps = steps
     }
 
-    public func encoded() throws -> Data { fatalError("Unimplemented") }
-    public init(decoding data: Data) throws { fatalError("Unimplemented") }
+    /// Encodes the script as deterministic JSON for storage and error reports.
+    public func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    /// Decodes a script from JSON produced by `encoded()`.
+    public init(decoding data: Data) throws {
+        self = try JSONDecoder().decode(Script.self, from: data)
+    }
 }

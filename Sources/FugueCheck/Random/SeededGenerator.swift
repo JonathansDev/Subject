@@ -1,12 +1,34 @@
-// Stub declarations matching Contracts/FugueCheck.swift; every executable body stops with fatalError.
-
+/// SplitMix64, so one seed gives the same numbers on every machine.
 public struct SeededGenerator: RandomNumberGenerator, Sendable {
-    public init(seed: UInt64) { fatalError("Unimplemented") }
-    public mutating func next() -> UInt64 { fatalError("Unimplemented") }
+    private var state: UInt64
+
+    public init(seed: UInt64) {
+        self.state = seed
+    }
+
+    public mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
 }
 
 public enum CheckTier: String, Sendable, CaseIterable {
     case quick, merge, complete
 }
 
-public func seeds(for tier: CheckTier) -> [UInt64] { fatalError("Unimplemented") }
+/// The seeds a tier runs with. `quick` and `merge` are fixed lists and `merge` contains `quick`;
+/// every call for `complete` draws new ones.
+public func seeds(for tier: CheckTier) -> [UInt64] {
+    switch tier {
+    case .quick:
+        return Array(UInt64(1)...64)
+    case .merge:
+        return Array(UInt64(1)...256)
+    case .complete:
+        var system = SystemRandomNumberGenerator()
+        return (0..<512).map { _ in system.next() }
+    }
+}
