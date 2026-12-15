@@ -184,7 +184,7 @@ import Testing
     private static let ruleFile = "@Test func sampleR1Works() {}\n@Test func sampleR2Works() {}\n"
 
     private func fingerprint(_ content: String) -> String {
-        SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(content.utf8)).map { byte in (byte < 16 ? "0" : "") + String(byte, radix: 16) }.joined()
     }
 
     private func rulesFolder(before: String? = "sampleR1Works\n", now: String) throws -> Folder {
