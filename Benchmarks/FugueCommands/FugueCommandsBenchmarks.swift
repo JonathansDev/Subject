@@ -124,7 +124,7 @@ private func currentTier() -> CheckTier {
 private func runCounts(for tier: CheckTier) -> (runs: Int, warmUps: Int) {
     switch tier {
     case .quick:
-        return (runs: 500, warmUps: 50)
+        return (runs: 2_000, warmUps: 200)
     case .merge:
         return (runs: 2_000, warmUps: 100)
     case .complete:

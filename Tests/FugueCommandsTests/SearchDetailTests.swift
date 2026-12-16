@@ -74,7 +74,8 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
 
         #expect(search("ee").map(\.level) == [.subsequence])
         #expect(search("eee").map(\.level) == [.subsequence])
-        #expect(search("eeee").isEmpty)
+        #expect(search("eeee").map(\.level) == [.subsequence])
+        #expect(search("eeeee").isEmpty)
         #expect(search("dd").isEmpty)
         #expect(search("delete line extra").isEmpty)
     }
@@ -134,7 +135,7 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
         #expect(concurrentResults == baseline)
 
         let updatedTitles = registry.index(language: "zh-Hant", context: context).search("dl").map(\.title)
-        #expect(updatedTitles == ["複製整行", "刪除整行"])
+        #expect(updatedTitles == ["複製整行", "刪除單字", "刪除整行"])
     }
 
     @Test func recentCommandsRoundTripAcrossRegistriesAndClearOnEmptyImport() async throws {
