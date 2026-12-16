@@ -307,13 +307,13 @@ import Testing
                 .move(.lineStart),
                 .move(.lineEnd),
                 .move(.up),
+                .move(.documentEnd),
+                .command("deleteBackward", [:]),
+                .undo,
                 .move(.documentStart),
                 .paste("X"),
                 .type("Y"),
                 .commitInput("文"),
-                .move(.documentEnd),
-                .command("deleteBackward", [:]),
-                .undo,
                 .undo,
                 .undo,
             ]
@@ -324,6 +324,36 @@ import Testing
             makeTarget: SimpleTextModel.init
         )
         #expect(differences == [])
+    }
+
+    @Test func differencesFromTextBoxHandlesMultipleUndoGroupsAcrossMovesAndRedo() async throws {
+        let moveBetweenEdits = Script(
+            start: "x",
+            [
+                .type("a"),
+                .move(.right),
+                .type("b"),
+                .undo,
+            ]
+        )
+        let moveDifferences = try await differencesFromTextBox(
+            moveBetweenEdits, makeTarget: SimpleTextModel.init
+        )
+        #expect(moveDifferences == [])
+
+        let redoThenType = Script(
+            [
+                .type("a"),
+                .undo,
+                .redo,
+                .type("b"),
+                .undo,
+            ]
+        )
+        let redoDifferences = try await differencesFromTextBox(
+            redoThenType, makeTarget: SimpleTextModel.init
+        )
+        #expect(redoDifferences == [])
     }
 
     /// Inserts CRLF when asked for LF, modeling a spec-defined line-ending exception.

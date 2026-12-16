@@ -7,7 +7,7 @@ enum MemoryUsage {
             MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size
         )
         let capacity = Int(count)
-        let pointer = unsafe UnsafeMutablePointer<task_vm_info_data_t>.allocate(capacity: 1)
+        let pointer = UnsafeMutablePointer<task_vm_info_data_t>.allocate(capacity: 1)
         defer { unsafe pointer.deallocate() }
         unsafe pointer.initialize(to: task_vm_info_data_t())
         defer { unsafe pointer.deinitialize(count: 1) }

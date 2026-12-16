@@ -273,12 +273,12 @@ private final class TextBoxDriver {
         switch step {
         case .type(let inserted), .commitInput(let inserted):
             textView.insertText(inserted, replacementRange: NSRange(location: NSNotFound, length: 0))
-            closeOpenUndoGroups()
+            finishEventCycle()
             selectionIsBackward = false
             preferredColumn = nil
         case .paste(let inserted):
             textView.breakUndoCoalescing()
-            closeOpenUndoGroups()
+            finishEventCycle()
             let range = textView.selectedRange()
             if !inserted.isEmpty || range.length > 0 {
                 if textView.shouldChangeText(in: range, replacementString: inserted) {
@@ -287,18 +287,18 @@ private final class TextBoxDriver {
                 }
             }
             textView.breakUndoCoalescing()
-            closeOpenUndoGroups()
+            finishEventCycle()
             selectionIsBackward = false
             preferredColumn = nil
         case .move(let direction):
             applyMove(direction)
-            closeOpenUndoGroups()
+            finishEventCycle()
         case .select(let newSelections):
             guard newSelections.count == 1, let selection = newSelections.first else {
                 throw TextBoxComparisonError.unsupportedSelectionCount(newSelections.count)
             }
             textView.breakUndoCoalescing()
-            closeOpenUndoGroups()
+            finishEventCycle()
             let nsRange = UTF16CharacterBridge.utf16Range(for: selection, in: textView.string)
             textView.setSelectedRange(nsRange)
             selectionIsBackward = selection.anchor > selection.head
@@ -308,22 +308,24 @@ private final class TextBoxDriver {
         case .command(let name, _):
             let action = try selector(for: name, commands: commands)
             textView.doCommand(by: action)
-            closeOpenUndoGroups()
+            finishEventCycle()
             selectionIsBackward = false
             preferredColumn = nil
         case .undo:
             textView.breakUndoCoalescing()
-            closeOpenUndoGroups()
+            finishEventCycle()
             if undoManager.canUndo {
                 undoManager.undo()
+                finishEventCycle()
             }
             selectionIsBackward = false
             preferredColumn = nil
         case .redo:
             textView.breakUndoCoalescing()
-            closeOpenUndoGroups()
+            finishEventCycle()
             if undoManager.canRedo {
                 undoManager.redo()
+                finishEventCycle()
             }
             selectionIsBackward = false
             preferredColumn = nil
@@ -337,7 +339,7 @@ private final class TextBoxDriver {
             throw TextBoxComparisonError.unsupportedSelectionCount(selections.count)
         }
         textView.breakUndoCoalescing()
-        closeOpenUndoGroups()
+        finishEventCycle()
         undoManager.disableUndoRegistration()
         textView.string = text
         let nsRange = UTF16CharacterBridge.utf16Range(for: selection, in: text)
@@ -359,7 +361,10 @@ private final class TextBoxDriver {
         return action
     }
 
-    private func closeOpenUndoGroups() {
+    private func finishEventCycle() {
+        if undoManager.groupingLevel > 0 {
+            _ = RunLoop.current.run(mode: .default, before: .distantPast)
+        }
         while undoManager.groupingLevel > 0 {
             undoManager.endUndoGrouping()
         }
