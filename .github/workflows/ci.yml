@@ -217,16 +217,25 @@ jobs:
             FugueView: 4, FugueUI: 4, FugueAssist: 4,
             FugueExtensions: 5, FugueMCP: 5, FugueSystem: 5, FugueReport: 5, FugueFeedback: 5
           };
+          def is_benchmark: .type == "executable" and (.name | endswith("Benchmarks"));
+          def is_library_product: .type == "library" or ((.type | type) == "object" and (.type | has("library")));
           (.targets // []) as $targets
           | [
               (if ((.dependencies // []) | length) > 0 then "The package has outside dependencies." else empty end),
               ($targets[] | select(((.product_dependencies // []) | length) > 0) | "\(.name) uses an outside product."),
-              ($targets[] | select(.name == "FugueCheck" or .name == "FugueCI")
+              ($targets[] | select(.name == "FugueCheck" or .name == "FugueCI" or .name == "FugueCommands")
                 | select(((.target_dependencies // []) | length) > 0)
                 | "\(.name) depends on \(.target_dependencies | join(", ")), and it may depend on no module."),
-              ($targets[] | select(.type != "test") | select((.target_dependencies // []) | index("FugueCheck"))
-                | "\(.name) is not a test target but depends on FugueCheck."),
-              ((.products // [])[] | select((.targets // []) | index("FugueCheck")) | "FugueCheck is part of the product \(.name)."),
+              ($targets[] | select(.type != "test" and (is_benchmark | not))
+                | select((.target_dependencies // []) | index("FugueCheck"))
+                | "\(.name) is neither a test nor a benchmark target but depends on FugueCheck."),
+              ($targets[] | select((.target_dependencies // []) | any(endswith("Benchmarks")))
+                | "\(.name) depends on a benchmark target."),
+              ((.products // [])[] | select((.targets // []) | index("FugueCheck"))
+                | "FugueCheck is part of the product \(.name)."),
+              ((.products // [])[] | select(is_library_product or (.name | endswith("Benchmarks") | not))
+                | select((.targets // []) | any(endswith("Benchmarks")))
+                | "A benchmark target is part of the product \(.name)."),
               ($targets[] | select(.type == "library") | select(.name != "FugueCheck") | .name as $name
                 | (layers)[$name] as $layer
                 | if $layer == null then "\($name) is in none of the five layers."
@@ -244,7 +253,7 @@ jobs:
             print -r -- $problems
             exit 1
           fi
-          print "No outside dependencies, FugueCheck is only used by tests, and every module depends only on its own layer or below."
+          print "No outside dependencies, FugueCheck is only used by tests and benchmarks, and every module depends only on its own layer or below."
 
       - name: Build FugueCI
         id: buildtool
