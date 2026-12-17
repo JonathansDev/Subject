@@ -15,12 +15,19 @@ let package = Package(
     defaultLocalization: "en",
     platforms: [.macOS(.v26)],
     products: [
-        .library(name: "FugueCommands", targets: ["FugueCommands"])
+        .library(name: "FugueCommands", targets: ["FugueCommands"]),
+        .library(name: "FugueText", targets: ["FugueText"]),
     ],
     targets: [
         .target(name: "FugueCheck", swiftSettings: settings),
         .target(
             name: "FugueCommands",
+            resources: [.process("Resources")],
+            swiftSettings: settings
+        ),
+        .target(
+            name: "FugueText",
+            dependencies: ["FugueCommands"],
             resources: [.process("Resources")],
             swiftSettings: settings
         ),
@@ -31,10 +38,21 @@ let package = Package(
             path: "Benchmarks/FugueCommands",
             swiftSettings: settings
         ),
+        .executableTarget(
+            name: "FugueTextBenchmarks",
+            dependencies: ["FugueText", "FugueCommands", "FugueCheck"],
+            path: "Benchmarks/FugueText",
+            swiftSettings: settings
+        ),
         .testTarget(name: "FugueCheckTests", dependencies: ["FugueCheck"], swiftSettings: settings),
         .testTarget(
             name: "FugueCommandsTests",
             dependencies: ["FugueCommands", "FugueCheck"],
+            swiftSettings: settings
+        ),
+        .testTarget(
+            name: "FugueTextTests",
+            dependencies: ["FugueText", "FugueCommands", "FugueCheck"],
             swiftSettings: settings
         ),
     ],
