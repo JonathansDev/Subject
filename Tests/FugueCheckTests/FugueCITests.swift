@@ -306,9 +306,41 @@ import Testing
     }
 
     @Test func reportFailedMeasurementIsNotTakenForAFailedRule() throws {
-        let line = "Sample rule 1: open, input a file, 99th percentile 9.00 ms over 5 runs, target 1.00 ms, failed"
+        let line =
+            "Sample rule 1: open, input a file, 99th percentile 9.00 ms "
+            + "(median of rounds 9.00, 9.00, 9.00, 9.00), 5 runs per round, target 1.00 ms, attempt 2, failed"
         let result = try report(line + "\n")
         #expect(result.lines == [line, "Tier merge took 5 s"])
+    }
+
+    @Test func reportSwiftTestingKnownIssuesAndNonRuleIssuesAreExcluded() throws {
+        let log = """
+            ◇ Test detailCheck() started.
+            ✘ Test detailCheck() recorded an issue at Detail.swift:4:5: Expectation failed: (1) == 2
+            ✔ Test sampleR9Intermittent() recorded a known issue at Rules.swift:12:5: Expectation failed: (1) == 2
+            Known issue: FG-0 intermittent check
+            ✘ Test sampleR2R3Multi(a:b:) recorded an issue with 2 arguments a → "x:y", b → 3 at Rules.swift:20:5: Expectation failed
+            ✘ Test sealedR4Secret(seed:) recorded an issue with 1 argument seed → 9 at Secret.swift:8:5: Expectation failed: (secret → 1) == 2
+
+            """
+        let result = try report(log, "--sealed", "Sealed")
+        #expect(result.lines.count == 4)
+        #expect(
+            result.lines[0]
+                == "Sample rules 2, 3 failed: sampleR2R3Multi(a:b:) recorded an issue with 2 arguments a → \"x:y\", b → 3 at Rules.swift:20:5: Expectation failed"
+        )
+        #expect(result.lines[1] == "Sealed rule 4 failed")
+        #expect(result.lines[2] == "Known issue: FG-0 intermittent check")
+        #expect(result.lines[3] == "Tier merge took 5 s")
+    }
+
+    @Test func reportKeepsFourRoundMeasurementWithAttemptAndWarning() throws {
+        let measured =
+            "FugueCommands rule 10: search per keystroke, input 1,000 random commands, 99th percentile 0.44 ms "
+            + "(median of rounds 0.45, 0.44, 0.44, 0.43), 2000 runs per round, target 0.50 ms, attempt 2, passed"
+        let warning = "Warning: FugueCommands rule 10 (search per keystroke) is 25% slower than previous (0.44 ms vs 0.35 ms)"
+        let result = try report("\(measured)\n\(warning)\n")
+        #expect(result.lines == [measured, warning, "Tier merge took 5 s"])
     }
 
     @Test func reportKnownIssueAndWarningAreKeptInTheirOrder() throws {

@@ -31,8 +31,10 @@ extension CommandRegistry {
             return .badParameter(badName)
         }
 
-        if let reason = command.unavailableReason(context) {
-            return .unavailable(CommandReport(reason))
+        if arguments.isEmpty || command.checksAvailabilityWithArguments {
+            if let reason = command.unavailableReason(context) {
+                return .unavailable(CommandReport(reason))
+            }
         }
 
         let call = CommandCall(caller: caller, arguments: resolvedArguments)

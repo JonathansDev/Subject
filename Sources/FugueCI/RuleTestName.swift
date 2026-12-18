@@ -7,6 +7,17 @@ struct RuleTestName: Equatable {
     let spec: String
     let rules: [Int]
 
+    /// "FugueText rule 3" or "FugueText rules 3, 4".
+    var ruleLabel: String {
+        let noun = rules.count == 1 ? "rule" : "rules"
+        return "\(spec) \(noun) \(rules.map(String.init).joined(separator: ", "))"
+    }
+
+    /// "FugueText rule 3 failed" or "FugueText rules 3, 4 failed".
+    var failedLine: String {
+        "\(ruleLabel) failed"
+    }
+
     init?(_ name: String) {
         let characters = Array(name)
         guard let first = characters.first, first.isASCII, first.isLowercase else { return nil }

@@ -1,3 +1,4 @@
+import Foundation
 import FugueCheck
 import Testing
 
@@ -33,6 +34,14 @@ import Testing
         #expect(Set(seeds(for: .merge)).isStrictSuperset(of: seeds(for: .quick)))
         #expect(!seeds(for: .quick).isEmpty)
         #expect(seeds(for: .complete) != seeds(for: .complete))
+    }
+
+    @Test func fugueCheckR1PropertyTestsTakeTheSeedsOfTheTierCIRuns() {
+        #expect(CheckTier(environment: [:]) == .quick)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "quick"]) == .quick)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "merge"]) == .merge)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "complete"]) == .complete)
+        #expect(CheckTier.current == CheckTier(environment: ProcessInfo.processInfo.environment))
     }
 
     // MARK: Rule 2
