@@ -257,9 +257,9 @@ import Testing
 
         let failedTimeRerun = MeasuredResult(
             rule: "Sample rule 1", what: "edit", input: "small",
-            runs: 100, rounds: [0.40, 1.20, 1.40, 2.00], target: 1.0, previous: 0.50, attempt: 2
+            runs: 100, rounds: [0.50, 1.25, 1.50, 2.00], target: 1.0, previous: 0.50, attempt: 2
         )
-        #expect(failedTimeRerun.result == 1.30)
+        #expect(failedTimeRerun.result == 1.375)
         #expect(!failedTimeRerun.passed)
         #expect(!failedTimeRerun.isSlower)
         #expect(failedTimeRerun.line.hasSuffix("target 1.00 ms, attempt 2, failed"))

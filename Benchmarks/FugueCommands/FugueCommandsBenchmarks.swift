@@ -133,14 +133,15 @@ private func previousMeasurement(rule: String, what: String) -> Double? {
 
     let prefix = "\(rule): \(what), "
     let startMarker = "99th percentile "
-    let endMarker = " ms "
     var latest: Double?
 
     for rawLine in contents.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
         let line = rawLine.trimmingCharacters(in: .whitespaces)
         guard line.hasPrefix(prefix), line.hasSuffix(", passed") else { continue }
         guard let startRange = line.range(of: startMarker),
-            let endRange = line.range(of: endMarker, range: startRange.upperBound..<line.endIndex)
+            let endRange = line.range(of: " ms", range: startRange.upperBound..<line.endIndex),
+            endRange.upperBound < line.endIndex,
+            line[endRange.upperBound] == " " || line[endRange.upperBound] == ","
         else { continue }
         if let value = Double(line[startRange.upperBound..<endRange.lowerBound]) {
             latest = value
