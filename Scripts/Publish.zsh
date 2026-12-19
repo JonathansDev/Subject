@@ -51,6 +51,7 @@ if (( ${#core} )); then
     || fail "could not seal the core"
   rm -rf $copy/$^core
 fi
+zsh $root/Scripts/Public-Check.zsh $copy || fail "the copy names what the sealed core hides"
 
 if [[ -n $folder ]]; then
   mv $copy $folder && print "Wrote the copy of $commit to $folder."
