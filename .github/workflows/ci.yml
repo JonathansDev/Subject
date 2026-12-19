@@ -34,7 +34,7 @@ concurrency:
 jobs:
   contracts:
     name: Contracts
-    if: contains(fromJSON('["Subject", "Answer", "Countersubject", "Episode", "Stretto", "Coda"]'), github.event.repository.name)
+    if: ${{ !github.event.repository.private }}
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -64,7 +64,7 @@ jobs:
 
   plan:
     name: Plan
-    if: contains(fromJSON('["Subject", "Answer", "Countersubject", "Episode", "Stretto", "Coda"]'), github.event.repository.name)
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -272,13 +272,8 @@ jobs:
             exit 1
           fi
           cat > "$RUNNER_TEMP/dependencies.jq" <<'JQ'
-          def layers: {
-            FugueText: 1, FugueCommands: 1, FugueDiff: 1, FugueFiles: 1, FugueProcess: 1,
-            FugueLanguage: 2, FugueLSP: 2,
-            FugueVersion: 3, FugueGit: 3,
-            FugueView: 4, FugueUI: 4, FugueAssist: 4,
-            FugueExtensions: 5, FugueMCP: 5, FugueSystem: 5, FugueReport: 5, FugueFeedback: 5
-          };
+          # The layer of every module, later Phases' included, is in the sealed Scripts/Layers.json.
+          def layers: $layers[0];
           def is_benchmark: .type == "executable" and (.name | endswith("Benchmarks"));
           def is_library_product: .type == "library" or ((.type | type) == "object" and (.type | has("library")));
           (.targets // []) as $targets
@@ -310,7 +305,7 @@ jobs:
           JQ
           print "Targets:"
           jq -r '.targets[] | "  \(.name) (\(.type))"' "$RUNNER_TEMP/package.json"
-          problems=$(jq -r -f "$RUNNER_TEMP/dependencies.jq" "$RUNNER_TEMP/package.json")
+          problems=$(jq -r --slurpfile layers Scripts/Layers.json -f "$RUNNER_TEMP/dependencies.jq" "$RUNNER_TEMP/package.json")
           if [[ -n $problems ]]; then
             print -r -- $problems
             exit 1
@@ -348,6 +343,8 @@ jobs:
 
       - name: Previous results
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
         run: |
           mkdir -p "$RUNNER_TEMP/previous"
           runs=(${(f)"$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status success --limit 10 --json databaseId --jq '.[].databaseId' || true)"})
@@ -355,6 +352,13 @@ jobs:
             if [[ $id == $GITHUB_RUN_ID ]]; then continue; fi
             if gh run download $id --repo "$GITHUB_REPOSITORY" --name "Passed tests ${{ matrix.runner }}" --dir "$RUNNER_TEMP/previous" > /dev/null 2>&1; then
               gh run download $id --repo "$GITHUB_REPOSITORY" --name "Measurements ${{ matrix.runner }}" --dir "$RUNNER_TEMP/previous" > /dev/null 2>&1 || true
+              # Both lists are uploaded sealed, because they name the sealed core's tests and measurements.
+              for list in passed-now measurements; do
+                sealed=$RUNNER_TEMP/previous/$list.sealed
+                if [[ -f $sealed ]]; then
+                  printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift open Results "$sealed" "$RUNNER_TEMP/previous/$list.txt"
+                fi
+              done
               print "Compared with the last successful run on main."
               exit 0
             fi
@@ -608,22 +612,38 @@ jobs:
           if (( bad )); then exit 1; fi
           print "Every test that did not pass is a rule test that FugueCI rules judged."
 
-      - name: Seal the log
+      # Every artifact is public. The log and both result lists are sealed, and no artifact is uploaded
+      # unless Scripts/Public-Check.zsh finds nothing in them that names what the sealed core hides.
+      - name: Seal and check the artifacts
+        id: artifacts
         if: ${{ always() }}
         env:
           FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
         run: |
-          [[ -f "$RUNNER_TEMP/Checks.log" ]] || exit 0
-          printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal Log "$RUNNER_TEMP/Checks.log" "$RUNNER_TEMP/Checks-${{ matrix.runner }}.sealed"
+          seal() { # label input output
+            [[ -f $2 ]] || return 0
+            printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal $1 $2 $3
+          }
+          seal Log "$RUNNER_TEMP/Checks.log" "$RUNNER_TEMP/Checks-${{ matrix.runner }}.sealed"
+          seal Results "$RUNNER_TEMP/passed-now.txt" "$RUNNER_TEMP/passed-now.sealed"
+          seal Results "$RUNNER_TEMP/measurements.txt" "$RUNNER_TEMP/measurements.sealed"
+          uploads=("$RUNNER_TEMP/Checks-${{ matrix.runner }}.sealed" "$RUNNER_TEMP/examples-upload"
+            "$RUNNER_TEMP/passed-now.sealed" "$RUNNER_TEMP/measurements.sealed")
+          existing=()
+          for upload in $uploads; do
+            [[ -e $upload ]] && existing+=($upload)
+          done
+          (( ${#existing} )) || exit 0
+          zsh Scripts/Public-Check.zsh $existing
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
+        if: ${{ always() && steps.artifacts.outcome == 'success' }}
         with:
           name: Checks log ${{ matrix.runner }}
           path: ${{ runner.temp }}/Checks-${{ matrix.runner }}.sealed
           if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() && needs.plan.outputs.tier == 'complete' }}
+        if: ${{ always() && needs.plan.outputs.tier == 'complete' && steps.artifacts.outcome == 'success' }}
         with:
           name: Example tests ${{ matrix.runner }}
           path: ${{ runner.temp }}/examples-upload
@@ -633,12 +653,12 @@ jobs:
         if: ${{ success() && github.ref == 'refs/heads/main' }}
         with:
           name: Passed tests ${{ matrix.runner }}
-          path: ${{ runner.temp }}/passed-now.txt
+          path: ${{ runner.temp }}/passed-now.sealed
           retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ success() && github.ref == 'refs/heads/main' }}
         with:
           name: Measurements ${{ matrix.runner }}
-          path: ${{ runner.temp }}/measurements.txt
+          path: ${{ runner.temp }}/measurements.sealed
           if-no-files-found: ignore
           retention-days: 90
