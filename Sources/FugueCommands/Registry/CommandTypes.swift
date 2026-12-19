@@ -76,6 +76,10 @@ public struct Command: Sendable {
     public let unavailableReason: @MainActor @Sendable (any CommandContext) -> CommandText?
     /// An error thrown here becomes `failed`.
     public let run: @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
+    /// Whether `CommandRegistry.run` should gate execution on `unavailableReason` even when the
+    /// caller passes explicit arguments (default `true`; built-in commands whose availability
+    /// depends on explicit arguments check availability inside `run` instead).
+    package let checksAvailabilityWithArguments: Bool
 
     public init(
         name: String,
@@ -86,11 +90,34 @@ public struct Command: Sendable {
         unavailableReason: @escaping @MainActor @Sendable (any CommandContext) -> CommandText? = { _ in nil },
         run: @escaping @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
     ) {
+        self.init(
+            name: name,
+            title: title,
+            summary: summary,
+            parameters: parameters,
+            agentsMayRun: agentsMayRun,
+            checksAvailabilityWithArguments: true,
+            unavailableReason: unavailableReason,
+            run: run
+        )
+    }
+
+    package init(
+        name: String,
+        title: CommandText,
+        summary: CommandText,
+        parameters: [CommandParameter] = [],
+        agentsMayRun: Bool = false,
+        checksAvailabilityWithArguments: Bool,
+        unavailableReason: @escaping @MainActor @Sendable (any CommandContext) -> CommandText? = { _ in nil },
+        run: @escaping @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
+    ) {
         self.name = name
         self.title = title
         self.summary = summary
         self.parameters = parameters
         self.agentsMayRun = agentsMayRun
+        self.checksAvailabilityWithArguments = checksAvailabilityWithArguments
         self.unavailableReason = unavailableReason
         self.run = run
     }

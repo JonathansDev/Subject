@@ -122,8 +122,6 @@ jobs:
       FUGUE_TIER: ${{ needs.plan.outputs.tier }}
       ACCEPTANCE: ${{ needs.plan.outputs.acceptance }}
       GH_TOKEN: ${{ github.token }}
-      # What a build diagnostic looks like; nothing else of the compiler's output reaches the public log.
-      DIAGNOSTICS: '^([^ ]+\.swift:[0-9]+:[0-9]+: (error|warning): |error: )'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,12 +133,67 @@ jobs:
       - name: Prepare
         id: prepare
         run: |
+          tier_value=${FUGUE_TIER-quick}
+          case "$tier_value" in
+            quick|merge|complete) ;;
+            *)
+              print "Invalid FUGUE_TIER '${tier_value}': expected quick, merge, or complete."
+              exit 1
+              ;;
+          esac
+          print "Tier: $tier_value"
           cat > "$RUNNER_TEMP/helpers.zsh" <<'HELPERS'
           setopt extended_glob
           log=$RUNNER_TEMP/Checks.log
 
-          # Runs a build command. Its whole output goes to the log file that CI seals; a failure prints only
-          # the compiler's diagnostics (file:line:column: error: message), never source lines.
+          dev_frameworks=$(xcode-select -p)/Platforms/MacOSX.platform/Developer/Library/Frameworks
+          testing_build_flags=()
+          if [[ -d $dev_frameworks ]]; then
+            testing_build_flags=(-Xswiftc -F -Xswiftc "$dev_frameworks" -Xlinker -F -Xlinker "$dev_frameworks")
+          fi
+
+          # Prints only compiler diagnostics (file:line:column: error|warning: message) and top-level
+          # error lines, never source snippets. Any diagnostic referencing Scripts/Core-Paths prints only
+          # "<Module>: build error, details in the sealed log".
+          filter_build_diagnostics() { # file
+            local file=$1 line esc=$'\e' entry mod matched_core
+            local -a core_entries=(${(f)"$(<Scripts/Core-Paths)"})
+            local -A seen
+            while IFS= read -r line; do
+              line=${line//${esc}\[[0-9;]#m/}
+              line=${line//${esc}\]8;;[^${esc}]#${esc}\\/}
+              line=${line#\`- }
+              line=${line#"${line%%[![:space:]]*}"}
+              line=${line//\/private${PWD}\//}
+              line=${line//${PWD}\//}
+              if [[ $line != (#b)([^ ]##.swift):<->:<->:\ (error|warning):\ * && $line != error:\ * ]]; then
+                continue
+              fi
+              line=${line%% Command line:*}
+              matched_core=
+              for entry in $core_entries; do
+                [[ -z $entry ]] && continue
+                if [[ $line == $entry || $line == $entry/* || $line == $entry:* || $line == *" $entry/"* || $line == *" $entry:"* || $line == *"'$entry/"* || $line == *"\"$entry/"* ]]; then
+                  matched_core=$entry
+                  break
+                fi
+              done
+              if [[ -n $matched_core ]]; then
+                mod=${matched_core#*/}
+                mod=${mod%%/*}
+                mod=${mod%.swift}
+                mod=${mod%Tests}
+                line="$mod: build error, details in the sealed log"
+              fi
+              (( ${+seen[$line]} )) && continue
+              seen[$line]=1
+              print -r -- $line
+            done < "$file"
+            return 0
+          }
+
+          # Runs a build command. Its whole output goes to the log file that CI seals; a failure prints
+          # filtered diagnostics only, with sealed core paths redacted to module names.
           quiet_build() { # label command...
             local label=$1 out=$RUNNER_TEMP/build-output.txt
             shift
@@ -151,7 +204,7 @@ jobs:
             fi
             cat $out >> $log
             print "$label failed:"
-            { grep -E "$DIAGNOSTICS" $out || true } | sed -e "s|$PWD/||g" -e 's/ Command line:.*//' | awk '!seen[$0]++'
+            filter_build_diagnostics $out
             return 1
           }
 
@@ -169,6 +222,15 @@ jobs:
             local line
             for line in ${(f)"$(<Scripts/Core-Paths)"}; do
               if [[ $line == (Sources|Apps)/* ]]; then print -r -- $line; fi
+            done
+            return 0
+          }
+
+          # The test targets listed in Scripts/Core-Paths.
+          sealed_test_targets() {
+            local line
+            for line in ${(f)"$(<Scripts/Core-Paths)"}; do
+              if [[ $line == Tests/(#b)([^/]##) ]]; then print -r -- $match[1]; fi
             done
             return 0
           }
@@ -206,7 +268,7 @@ jobs:
           if ! swift package describe --type json > "$RUNNER_TEMP/package.json" 2> "$RUNNER_TEMP/describe.txt"; then
             cat "$RUNNER_TEMP/describe.txt" >> $log
             print "The package does not load:"
-            { grep -E "$DIAGNOSTICS" "$RUNNER_TEMP/describe.txt" || true } | sed "s|$PWD/||g"
+            filter_build_diagnostics "$RUNNER_TEMP/describe.txt"
             exit 1
           fi
           cat > "$RUNNER_TEMP/dependencies.jq" <<'JQ'
@@ -304,7 +366,7 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
-          quiet_build "Release build" swift build -c release
+          quiet_build "Release build" swift build -c release $testing_build_flags
           print "The release build has no errors and no warnings."
 
       - name: Test build
@@ -312,8 +374,8 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
-          quiet_build "Test build" swift build --build-tests
-          quiet_build "Test tool build" swift build --product FugueCI
+          quiet_build "Test build" swift build --build-tests $testing_build_flags
+          quiet_build "Test tool build" swift build --product FugueCI $testing_build_flags
           print "The tests build."
 
       - name: Tests
@@ -378,6 +440,9 @@ jobs:
           source "$RUNNER_TEMP/helpers.zsh"
           : >| "$RUNNER_TEMP/measurements.txt"
           export FUGUE_PREVIOUS_MEASUREMENTS=$RUNNER_TEMP/previous/measurements.txt
+          if [[ -d $dev_frameworks ]]; then
+            export DYLD_FRAMEWORK_PATH="${dev_frameworks}${DYLD_FRAMEWORK_PATH:+:$DYLD_FRAMEWORK_PATH}"
+          fi
           start=$SECONDS
           failures=0
           for benchmark in .build/release/*Benchmarks(N.x); do
@@ -392,6 +457,106 @@ jobs:
             exit 1
           fi
           print "$(wc -l < "$RUNNER_TEMP/measurements.txt" | tr -d ' ') measurements."
+
+      - name: Export failing seeds
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && needs.plan.outputs.tier == 'complete' }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          source "$RUNNER_TEMP/helpers.zsh"
+          if [[ ! -s "$RUNNER_TEMP/failed-ids.txt" ]]; then
+            print "No failing seeds to export."
+            exit 0
+          fi
+          typeset -A failed_set
+          for id in ${(f)"$(<"$RUNNER_TEMP/failed-ids.txt")"}; do
+            [[ -n $id ]] && failed_set[$id]=1
+          done
+          sealed_targets=($(sealed_test_targets))
+          rm -rf "$RUNNER_TEMP/examples" "$RUNNER_TEMP/examples-upload"
+          mkdir -p "$RUNNER_TEMP/examples" "$RUNNER_TEMP/examples-upload"
+          typeset -A seen_seed target_counts target_bodies
+          current_id=
+          while IFS= read -r line; do
+            if [[ $line == "== "(#b)([A-Za-z]##Tests.[A-Za-z0-9_]##/[A-Za-z0-9_]##*) ]]; then
+              current_id=$match[1]
+              continue
+            fi
+            [[ -n $current_id && ${+failed_set[$current_id]} -eq 1 ]] || continue
+            target=${current_id%%.*}
+            rest=${current_id#*.}
+            suite=${rest%%/*}
+            func_name=${${rest#*/}%%\(*}
+            mode=
+            seed=
+            shrunk=
+            if [[ $line == *"✘ Test ${func_name}(seed:) recorded an issue with 1 argument seed → "(#b)(<->)* ]]; then
+              mode=param
+              seed=$match[1]
+            elif [[ $line == *"Seed "(#b)(<->)" failed with input "(*) ]]; then
+              mode=shrunk
+              seed=$match[1]
+              shrunk=$match[2]
+            else
+              continue
+            fi
+            key="$target|$suite|$func_name|$seed"
+            (( ${+seen_seed[$key]} )) && continue
+            seen_seed[$key]=1
+            count=$(( ${target_counts[$target]:-0} + 1 ))
+            target_counts[$target]=$count
+            decl=$(grep -rn "func ${func_name}(" "Tests/$target" 2>/dev/null | head -n 1 || true)
+            decl=${decl%%\{*}
+            sig=""
+            call_prefix=""
+            if [[ $decl == *"async"* ]]; then
+              sig="${sig} async"
+              call_prefix="await ${call_prefix}"
+            fi
+            if [[ $decl == *"throws"* ]]; then
+              sig="${sig} throws"
+              call_prefix="try ${call_prefix}"
+            fi
+            if [[ $mode == param ]]; then
+              entry="    // From ${suite}.${func_name}(seed: ${seed})"$'\n'
+              entry+="    @Test func replay${suite}Example${count}Seed${seed}()${sig} {"$'\n'
+              entry+="        ${call_prefix}${suite}().${func_name}(seed: ${seed})"$'\n'
+              entry+="    }"$'\n'
+            else
+              entry="    // From ${suite}.${func_name} (seed: ${seed})"$'\n'
+              entry+="    // Shrunk input: ${shrunk}"$'\n'
+              entry+="    @Test func replay${suite}Example${count}Seed${seed}()${sig} {"$'\n'
+              entry+="        ${call_prefix}${suite}().${func_name}()"$'\n'
+              entry+="    }"$'\n'
+            fi
+            target_bodies[$target]+="$entry"$'\n'
+          done < "$log"
+          if (( ${#target_counts} == 0 )); then
+            print "No failing seeds to export."
+            exit 0
+          fi
+          for target in ${(ko)target_counts}; do
+            mkdir -p "$RUNNER_TEMP/examples/Tests/$target"
+            out_file="$RUNNER_TEMP/examples/Tests/$target/CompleteTierExamples.swift"
+            {
+              print "// Generated by CI complete tier for failing new seeds."
+              print "import Testing"
+              print ""
+              print "@Suite struct CompleteTierExamples {"
+              print -rn -- "${target_bodies[$target]}"
+              print "}"
+            } >| "$out_file"
+            count=${target_counts[$target]}
+            if (( ${sealed_targets[(Ie)$target]} )); then
+              printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal Log "$out_file" "$RUNNER_TEMP/examples-upload/${target}-CompleteTierExamples.swift.sealed"
+              msg="$target: $count failing seed example(s) sealed in the Example tests artifact."
+            else
+              mkdir -p "$RUNNER_TEMP/examples-upload/Tests/$target"
+              cp "$out_file" "$RUNNER_TEMP/examples-upload/Tests/$target/CompleteTierExamples.swift"
+              msg="$target: $count failing seed example(s) written to Tests/$target/CompleteTierExamples.swift in the Example tests artifact."
+            fi
+            print -r -- "$msg" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: FugueCI report
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
@@ -415,14 +580,19 @@ jobs:
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
+          # At Phase acceptance, no failing test of any kind (including new-seed failures) may pass.
+          if [[ $ACCEPTANCE == true ]] && [[ -s "$RUNNER_TEMP/failed-ids.txt" ]]; then
+            failed_count=$(wc -l < "$RUNNER_TEMP/failed-ids.txt" | tr -d ' ')
+            print "Acceptance run: $failed_count test(s) did not pass."
+            exit 1
+          fi
           # A rule test that never passed does not hold back a merge, and one that stopped passing is caught
           # by FugueCI rules. Any other test that does not pass does.
           rule_failures=()
           for line in ${(f)"$(<"$RUNNER_TEMP/rules-private.txt")"}; do
             if [[ $line == (#b)(*)\ (has\ never\ passed|no\ longer\ passes) ]]; then rule_failures+=($match[1]); fi
           done
-          sealed_targets=()
-          for spec in $(sealed_specs); do sealed_targets+=(${spec}Tests); done
+          sealed_targets=($(sealed_test_targets))
           bad=0
           for id in ${(f)"$(<"$RUNNER_TEMP/failed-ids.txt")"}; do
             name=${${id##*/}%%\(*}
@@ -450,6 +620,13 @@ jobs:
         with:
           name: Checks log ${{ matrix.runner }}
           path: ${{ runner.temp }}/Checks-${{ matrix.runner }}.sealed
+          if-no-files-found: ignore
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && needs.plan.outputs.tier == 'complete' }}
+        with:
+          name: Example tests ${{ matrix.runner }}
+          path: ${{ runner.temp }}/examples-upload
           if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

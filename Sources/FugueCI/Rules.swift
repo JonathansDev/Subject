@@ -66,7 +66,7 @@ enum RulesCommand {
     /// A rule test's name, or for a sealed spec only its spec and rule numbers.
     private static func label(test name: String, _ sealed: Set<String>) -> String {
         guard let rule = RuleTestName(name), sealed.contains(rule.spec) else { return name }
-        return "\(rule.spec) rule\(rule.rules.count > 1 ? "s" : "") \(rule.rules.map(String.init).joined(separator: ", "))"
+        return rule.ruleLabel
     }
 
     /// What `shasum -a 256` prints: the hash, then the path, which may start with `*` for binary mode.

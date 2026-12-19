@@ -31,6 +31,15 @@ import Testing
         #expect(!complete.isEmpty)
     }
 
+    @Test func checkTierEnvironmentDefaultsToQuickForMissingOrUnknownValues() {
+        #expect(CheckTier(environment: [:]) == .quick)
+        #expect(CheckTier(environment: ["FUGUE_TIER": ""]) == .quick)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "fast"]) == .quick)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "quick"]) == .quick)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "merge"]) == .merge)
+        #expect(CheckTier(environment: ["FUGUE_TIER": "complete"]) == .complete)
+    }
+
     // MARK: TextGenerator
 
     @Test func textGeneratorRespectsZeroLimits() {
@@ -210,11 +219,27 @@ import Testing
         #expect(percentile99([4, 4, 4, 4]) == 4)
     }
 
+    @Test func medianAveragesMiddleTwoValuesForEvenCounts() {
+        #expect(median([]) == 0)
+        #expect(median([10, 2]) == 6)
+        #expect(median([4, 1, 3, 2]) == 2.5)
+        #expect(median([9, 1, 5]) == 5)
+    }
+
+    @Test func runAttemptFallsBackToOneForInvalidValues() {
+        #expect(runAttempt(environment: ["GITHUB_RUN_ATTEMPT": ""]) == 1)
+        #expect(runAttempt(environment: ["GITHUB_RUN_ATTEMPT": "0"]) == 1)
+        #expect(runAttempt(environment: ["GITHUB_RUN_ATTEMPT": "-2"]) == 1)
+        #expect(runAttempt(environment: ["GITHUB_RUN_ATTEMPT": "two"]) == 1)
+        #expect(runAttempt(environment: ["GITHUB_RUN_ATTEMPT": "2"]) == 2)
+    }
+
     @Test func measuredResultFormattingAndSlowdownBoundaries() throws {
         let exactSlowdown = MeasuredResult(
-            rule: "Sample rule 1", what: "edit", input: "small", unit: .milliseconds,
-            runs: 100, result: 0.60, target: 1.0, previous: 0.50
+            rule: "Sample rule 1", what: "edit", input: "small",
+            runs: 100, rounds: [0.55, 0.60, 0.60, 0.70], target: 1.0, previous: 0.50
         )
+        #expect(exactSlowdown.result == 0.60)
         #expect(exactSlowdown.passed)
         #expect(exactSlowdown.isSlower)
         let warning = try #require(exactSlowdown.warning)
@@ -222,19 +247,31 @@ import Testing
         #expect(warning.contains("20%"))
 
         let zeroPrevious = MeasuredResult(
-            rule: "Sample rule 1", what: "edit", input: "small", unit: .milliseconds,
-            runs: 100, result: 0.50, target: 1.0, previous: 0
+            rule: "Sample rule 1", what: "edit", input: "small",
+            runs: 100, rounds: [0.50, 0.50, 0.50, 0.50], target: 1.0, previous: 0, attempt: 0
         )
+        #expect(zeroPrevious.attempt == 1)
+        #expect(!zeroPrevious.line.contains("attempt"))
         #expect(!zeroPrevious.isSlower)
         #expect(zeroPrevious.warning == nil)
 
-        let failedBytes = MeasuredResult(
-            rule: "Sample rule 2", what: "hold", input: "1 MB", unit: .bytes,
-            runs: 1, result: 2_000_000, target: 1_000_000, previous: 1_000_000
+        let failedTimeRerun = MeasuredResult(
+            rule: "Sample rule 1", what: "edit", input: "small",
+            runs: 100, rounds: [0.50, 1.25, 1.50, 2.00], target: 1.0, previous: 0.50, attempt: 2
         )
+        #expect(failedTimeRerun.result == 1.375)
+        #expect(!failedTimeRerun.passed)
+        #expect(!failedTimeRerun.isSlower)
+        #expect(failedTimeRerun.line.hasSuffix("target 1.00 ms, attempt 2, failed"))
+
+        let failedBytes = MeasuredResult(
+            rule: "Sample rule 2", what: "hold", input: "1 MB",
+            bytes: 2_000_000, target: 1_000_000, previous: 1_000_000, attempt: 3
+        )
+        #expect(failedBytes.rounds.isEmpty)
         #expect(!failedBytes.passed)
         #expect(!failedBytes.isSlower)
-        #expect(failedBytes.line.hasSuffix("2000000 bytes, target 1000000 bytes, failed"))
+        #expect(failedBytes.line.hasSuffix("2000000 bytes, target 1000000 bytes, attempt 3, failed"))
     }
 
     @Test func measureTimeAndMemoryRethrowErrorsAndPropagatePrevious() {
@@ -260,13 +297,16 @@ import Testing
             rule: "Sample rule 1", what: "noop", input: "none", target: 100, runs: 5, warmUps: 0, previous: 1.0
         ) {}
         #expect(timed.runs == 5)
+        #expect(timed.rounds.count == 4)
         #expect(timed.previous == 1.0)
+        #expect(timed.result == median(timed.rounds))
         #expect(timed.result >= 0)
 
         let memory = measureMemory(
             rule: "Sample rule 1", what: "tiny", input: "1 int", target: 50_000_000, previous: 1_000
         ) { 42 }
         #expect(memory.runs == 1)
+        #expect(memory.rounds.isEmpty)
         #expect(memory.previous == 1_000)
         #expect(memory.result >= 0)
     }
@@ -289,5 +329,15 @@ import Testing
             value = 42
         }
         #expect(value == 42)
+    }
+
+    @Test func knownIssueAbsorbsFailedExpectationWithoutStoppingBody() {
+        let items = [1, 2]
+        var reachedAfterExpect = false
+        knownIssue("FG-0", "intermittent expectation") {
+            #expect(items.count == 3)
+            reachedAfterExpect = true
+        }
+        #expect(reachedAfterExpect)
     }
 }

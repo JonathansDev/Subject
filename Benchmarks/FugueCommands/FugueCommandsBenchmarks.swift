@@ -112,15 +112,6 @@ private func makeBenchmarkIndex(commandCount: Int, seed: UInt64) -> CommandIndex
     return registry.index(language: "zh-Hant", context: context)
 }
 
-private func currentTier() -> CheckTier {
-    guard let rawTier = ProcessInfo.processInfo.environment["FUGUE_TIER"],
-        let tier = CheckTier(rawValue: rawTier)
-    else {
-        return .quick
-    }
-    return tier
-}
-
 private func runCounts(for tier: CheckTier) -> (runs: Int, warmUps: Int) {
     switch tier {
     case .quick:
@@ -142,14 +133,15 @@ private func previousMeasurement(rule: String, what: String) -> Double? {
 
     let prefix = "\(rule): \(what), "
     let startMarker = "99th percentile "
-    let endMarker = " ms over "
     var latest: Double?
 
     for rawLine in contents.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
         let line = rawLine.trimmingCharacters(in: .whitespaces)
         guard line.hasPrefix(prefix), line.hasSuffix(", passed") else { continue }
         guard let startRange = line.range(of: startMarker),
-            let endRange = line.range(of: endMarker, range: startRange.upperBound..<line.endIndex)
+            let endRange = line.range(of: " ms", range: startRange.upperBound..<line.endIndex),
+            endRange.upperBound < line.endIndex,
+            line[endRange.upperBound] == " " || line[endRange.upperBound] == ","
         else { continue }
         if let value = Double(line[startRange.upperBound..<endRange.lowerBound]) {
             latest = value
@@ -159,19 +151,19 @@ private func previousMeasurement(rule: String, what: String) -> Double? {
     return latest
 }
 
-/// Measures FugueCommands rule 10: searching 1,000 random command names per keystroke within 1 ms.
+/// Measures FugueCommands rule 10: searching 1,000 random command names per keystroke within 0.5 ms.
 @MainActor
 private func fugueCommandsR10Search() -> BenchmarkOutcome? {
     let rule = "FugueCommands rule 10"
     let what = "search per keystroke"
     let input = "1,000 random commands"
-    let targetMilliseconds = 1.0
+    let targetMilliseconds = 0.5
 
     guard let index = makeBenchmarkIndex(commandCount: 1_000, seed: 10) else {
         return nil
     }
 
-    let counts = runCounts(for: currentTier())
+    let counts = runCounts(for: CheckTier.current)
     let previous = previousMeasurement(rule: rule, what: what)
     var queryOffset = 0
     var totalMatches = 0

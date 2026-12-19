@@ -18,12 +18,15 @@ enum ReportCommand {
 
         let failed = try NSRegularExpression(
             pattern: #"(?:^|[^A-Za-z0-9])([A-Z][A-Za-z0-9]*) (rules?) ([0-9]+(?:, [0-9]+)*) failed(?:: .*)?$"#)
+        let swiftTestingIssue = try NSRegularExpression(
+            pattern: #"^✘ Test ([A-Za-z][A-Za-z0-9_]*)\([^)]*\) recorded an issue(?: with .+?)?(?: at [^:]+:[0-9]+:[0-9]+)?: .+$"#)
         let measured = try NSRegularExpression(
             pattern: #"^[A-Z][A-Za-z0-9]* rules? [0-9]+(?:, [0-9]+)*: .*, (?:passed|failed)$"#)
 
         var failures: [String] = []
         var issues: [String] = []
         var measurements: [String] = []
+        let swiftTestingPrefix = "✘ Test "
         for line in Files.lines(of: log) {
             let text = line.trimmingCharacters(in: .whitespaces)
             let whole = NSRange(text.startIndex..., in: text)
@@ -31,6 +34,17 @@ enum ReportCommand {
                 appendUnique(text, to: &issues)
             } else if text.hasPrefix("Warning: ") || measured.firstMatch(in: text, range: whole) != nil {
                 appendUnique(text, to: &measurements)
+            } else if text.hasPrefix(swiftTestingPrefix),
+                let match = swiftTestingIssue.firstMatch(in: text, range: whole),
+                let nameRange = Range(match.range(at: 1), in: text),
+                let rule = RuleTestName(String(text[nameRange]))
+            {
+                if sealed.contains(rule.spec) {
+                    appendUnique(rule.failedLine, to: &failures)
+                } else {
+                    let rest = text.dropFirst(swiftTestingPrefix.count)
+                    appendUnique("\(rule.failedLine): \(rest)", to: &failures)
+                }
             } else if text.contains(" failed"), let match = failed.firstMatch(in: text, range: whole),
                 let spec = Range(match.range(at: 1), in: text), let noun = Range(match.range(at: 2), in: text),
                 let numbers = Range(match.range(at: 3), in: text)

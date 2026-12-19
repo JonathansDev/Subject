@@ -15,6 +15,14 @@ public struct SeededGenerator: RandomNumberGenerator, Sendable {
 
 public enum CheckTier: String, Sendable, CaseIterable {
     case quick, merge, complete
+
+    /// The tier the variable `FUGUE_TIER` names in `environment` (`quick`, `merge` or `complete`);
+    /// quick when the variable is absent.
+    public init(environment: [String: String]) { contractOnly() }
+
+    /// The tier this process runs in: `CheckTier(environment: ProcessInfo.processInfo.environment)`.
+    /// Property tests take their seeds from it, as `@Test(arguments: seeds(for: .current))`.
+    public static var current: CheckTier { contractOnly() }
 }
 
 /// The seeds a tier runs with. `quick` and `merge` are fixed lists and `merge` contains `quick`;
@@ -291,33 +299,38 @@ public struct MeasuredResult: Hashable, Sendable {
     public let what: String
     public let input: String
     public let unit: MeasureUnit
+    /// Time: the counted runs in each round. Memory: 1.
     public let runs: Int
+    /// Time: each round's 99th percentile, in the order the rounds ran. Memory: empty, as it is measured once.
+    public let rounds: [Double]
+    /// Time: the median of `rounds`, which alone decides whether the target is met. Memory: the bytes held.
     public let result: Double
     public let target: Double
     /// The last successful run's result, nil when there is none.
     public let previous: Double?
+    /// GitHub's attempt number of this CI run: 1 for its first run, 2 and up for a rerun.
+    public let attempt: Int
 
+    /// A time measurement in milliseconds, judged by the median of its rounds.
     public init(
-        rule: String, what: String, input: String, unit: MeasureUnit, runs: Int,
-        result: Double, target: Double, previous: Double?
-    ) {
-        self.rule = rule
-        self.what = what
-        self.input = input
-        self.unit = unit
-        self.runs = runs
-        self.result = result
-        self.target = target
-        self.previous = previous
-    }
+        rule: String, what: String, input: String, runs: Int, rounds: [Double],
+        target: Double, previous: Double?, attempt: Int = 1
+    ) { contractOnly() }
 
-    /// At or under the target.
+    /// A memory measurement in bytes, made once.
+    public init(
+        rule: String, what: String, input: String, bytes: Double, target: Double, previous: Double?, attempt: Int = 1
+    ) { contractOnly() }
+
+    /// `result` at or under the target.
     public var passed: Bool { contractOnly() }
     /// Passed, but at least 20% slower than `previous`; false without a previous result.
     public var isSlower: Bool { contractOnly() }
-    /// Time: "<rule>: <what>, input <input>, 99th percentile <result> ms over <runs> runs, target <target> ms, passed".
+    /// Time: "<rule>: <what>, input <input>, 99th percentile <result> ms (median of rounds <round>, <round>,
+    /// <round>, <round>), <runs> runs per round, target <target> ms, passed".
     /// Memory: "<rule>: <what>, input <input>, <result> bytes, target <target> bytes, passed".
-    /// The last word is "failed" when the target is missed. Time has two decimals, bytes none.
+    /// The last word is "failed" when the target is missed. Times have two decimals, bytes none. From a
+    /// rerun (`attempt` above 1), ", attempt <attempt>" stands just before the last word.
     public var line: String { contractOnly() }
     /// "Warning: " and the slowdown when `isSlower`, otherwise nil.
     public var warning: String? { contractOnly() }
@@ -326,16 +339,26 @@ public struct MeasuredResult: Hashable, Sendable {
 /// The smallest value that at least 99% of the values do not exceed.
 public func percentile99(_ values: [Double]) -> Double { contractOnly() }
 
+/// The middle value once sorted.
+public func median(_ values: [Double]) -> Double { contractOnly() }
+
+/// The variable `GITHUB_RUN_ATTEMPT` in `environment`; 1 when it is absent.
+public func runAttempt(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
+    contractOnly()
+}
+
+/// Runs `body` in 4 rounds of `runs` counted runs each, with `warmUps` uncounted runs to warm up, and
+/// takes each round's 99th percentile.
 public func measureTime(
     rule: String, what: String, input: String, target: Double,
-    runs: Int, warmUps: Int, previous: Double? = nil,
+    runs: Int, warmUps: Int, previous: Double? = nil, attempt: Int = runAttempt(),
     _ body: () throws -> Void
 ) rethrows -> MeasuredResult { contractOnly() }
 
 /// Runs `body` once and measures the memory its result holds on to.
 public func measureMemory<Result>(
     rule: String, what: String, input: String, target: Double, previous: Double? = nil,
-    _ body: () throws -> Result
+    attempt: Int = runAttempt(), _ body: () throws -> Result
 ) rethrows -> MeasuredResult { contractOnly() }
 
 // MARK: Failure messages and known issues
@@ -344,6 +367,7 @@ public func measureMemory<Result>(
 /// `fugueTextR3R4RoundTrip`; nil when the name carries no rule.
 public func ruleLine(testName: String) -> String? { contractOnly() }
 
-/// Runs a check that is known to fail now and then. A failure inside does not turn CI red, and the
-/// log gets one line: "Known issue: <todo> <reason>".
+/// Runs a check that is known to fail now and then. A failure inside, whether a thrown error or a
+/// failed `#expect`, does not turn CI red, and neither does a run where the check passes. The log gets
+/// one line: "Known issue: <todo> <reason>".
 public func knownIssue(_ todo: String, _ reason: String, _ body: () throws -> Void) { contractOnly() }

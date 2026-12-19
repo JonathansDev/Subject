@@ -1,3 +1,7 @@
+import Foundation
+
+private let timeMeasurementRoundCount = 4
+
 public enum MeasureUnit: String, Hashable, Sendable {
     case milliseconds = "ms"
     case bytes = "bytes"
@@ -9,27 +13,52 @@ public struct MeasuredResult: Hashable, Sendable {
     public let what: String
     public let input: String
     public let unit: MeasureUnit
+    /// Time: the counted runs in each round. Memory: 1.
     public let runs: Int
+    /// Time: each round's 99th percentile, in the order the rounds ran. Memory: empty, as it is measured once.
+    public let rounds: [Double]
+    /// Time: the median of `rounds`, which alone decides whether the target is met. Memory: the bytes held.
     public let result: Double
     public let target: Double
     /// The last successful run's result, nil when there is none.
     public let previous: Double?
+    /// GitHub's attempt number of this CI run: 1 for its first run, 2 and up for a rerun.
+    public let attempt: Int
 
+    /// A time measurement in milliseconds, judged by the median of its rounds.
     public init(
-        rule: String, what: String, input: String, unit: MeasureUnit, runs: Int,
-        result: Double, target: Double, previous: Double?
+        rule: String, what: String, input: String, runs: Int, rounds: [Double],
+        target: Double, previous: Double?, attempt: Int = 1
     ) {
         self.rule = rule
         self.what = what
         self.input = input
-        self.unit = unit
+        self.unit = .milliseconds
         self.runs = runs
-        self.result = result
+        self.rounds = rounds
+        self.result = median(rounds)
         self.target = target
         self.previous = previous
+        self.attempt = max(1, attempt)
     }
 
-    /// At or under the target.
+    /// A memory measurement in bytes, made once.
+    public init(
+        rule: String, what: String, input: String, bytes: Double, target: Double, previous: Double?, attempt: Int = 1
+    ) {
+        self.rule = rule
+        self.what = what
+        self.input = input
+        self.unit = .bytes
+        self.runs = 1
+        self.rounds = []
+        self.result = bytes
+        self.target = target
+        self.previous = previous
+        self.attempt = max(1, attempt)
+    }
+
+    /// `result` at or under the target.
     public var passed: Bool {
         result <= target
     }
@@ -40,21 +69,27 @@ public struct MeasuredResult: Hashable, Sendable {
         return result >= previous * 1.2
     }
 
-    /// Time: "<rule>: <what>, input <input>, 99th percentile <result> ms over <runs> runs, target <target> ms, passed".
+    /// Time: "<rule>: <what>, input <input>, 99th percentile <result> ms (median of rounds <round>, <round>,
+    /// <round>, <round>), <runs> runs per round, target <target> ms, passed".
     /// Memory: "<rule>: <what>, input <input>, <result> bytes, target <target> bytes, passed".
-    /// The last word is "failed" when the target is missed. Time has two decimals, bytes none.
+    /// The last word is "failed" when the target is missed. Times have two decimals, bytes none. From a
+    /// rerun (`attempt` above 1), ", attempt <attempt>" stands just before the last word.
     public var line: String {
         let outcome = passed ? "passed" : "failed"
+        let attemptSuffix = attempt > 1 ? ", attempt \(attempt)" : ""
         switch unit {
         case .milliseconds:
             let formattedResult = Self.formatTwoDecimals(result)
+            let formattedRounds = rounds.map(Self.formatTwoDecimals).joined(separator: ", ")
             let formattedTarget = Self.formatTwoDecimals(target)
             return "\(rule): \(what), input \(input), 99th percentile \(formattedResult) ms "
-                + "over \(runs) runs, target \(formattedTarget) ms, \(outcome)"
+                + "(median of rounds \(formattedRounds)), \(runs) runs per round, "
+                + "target \(formattedTarget) ms\(attemptSuffix), \(outcome)"
         case .bytes:
             let formattedResult = Self.formatWhole(result)
             let formattedTarget = Self.formatWhole(target)
-            return "\(rule): \(what), input \(input), \(formattedResult) bytes, target \(formattedTarget) bytes, \(outcome)"
+            return "\(rule): \(what), input \(input), \(formattedResult) bytes, "
+                + "target \(formattedTarget) bytes\(attemptSuffix), \(outcome)"
         }
     }
 
@@ -98,9 +133,30 @@ public func percentile99(_ values: [Double]) -> Double {
     return sorted[index]
 }
 
+/// The middle value once sorted; for an even count, the mean of the two middle values.
+public func median(_ values: [Double]) -> Double {
+    guard !values.isEmpty else { return 0 }
+    let sorted = values.sorted()
+    let middle = sorted.count / 2
+    if sorted.count.isMultiple(of: 2) {
+        return (sorted[middle - 1] + sorted[middle]) / 2.0
+    }
+    return sorted[middle]
+}
+
+/// The variable `GITHUB_RUN_ATTEMPT` in `environment`; 1 when it is absent.
+public func runAttempt(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
+    guard let raw = environment["GITHUB_RUN_ATTEMPT"], let value = Int(raw), value >= 1 else {
+        return 1
+    }
+    return value
+}
+
+/// Runs `body` in 4 rounds of `runs` counted runs each, with `warmUps` uncounted runs before the first
+/// round, and takes each round's 99th percentile.
 public func measureTime(
     rule: String, what: String, input: String, target: Double,
-    runs: Int, warmUps: Int, previous: Double? = nil,
+    runs: Int, warmUps: Int, previous: Double? = nil, attempt: Int = runAttempt(),
     _ body: () throws -> Void
 ) rethrows -> MeasuredResult {
     let warmUpCount = max(0, warmUps)
@@ -110,34 +166,41 @@ public func measureTime(
 
     let measuredRuns = max(0, runs)
     let clock = ContinuousClock()
-    var samples: [Double] = []
-    samples.reserveCapacity(measuredRuns)
+    var rounds: [Double] = []
+    rounds.reserveCapacity(timeMeasurementRoundCount)
 
-    for _ in 0..<measuredRuns {
-        let start = clock.now
-        try body()
-        let elapsed = start.duration(to: clock.now)
-        let components = elapsed.components
-        let milliseconds = Double(components.seconds) * 1_000.0 + Double(components.attoseconds) / 1e15
-        samples.append(milliseconds)
+    for _ in 0..<timeMeasurementRoundCount {
+        var samples: [Double] = []
+        samples.reserveCapacity(measuredRuns)
+
+        for _ in 0..<measuredRuns {
+            let start = clock.now
+            try body()
+            let elapsed = start.duration(to: clock.now)
+            let components = elapsed.components
+            let milliseconds = Double(components.seconds) * 1_000.0 + Double(components.attoseconds) / 1e15
+            samples.append(milliseconds)
+        }
+
+        rounds.append(percentile99(samples))
     }
 
     return MeasuredResult(
         rule: rule,
         what: what,
         input: input,
-        unit: .milliseconds,
         runs: measuredRuns,
-        result: percentile99(samples),
+        rounds: rounds,
         target: target,
-        previous: previous
+        previous: previous,
+        attempt: attempt
     )
 }
 
 /// Runs `body` once and measures the memory its result holds on to.
 public func measureMemory<Result>(
     rule: String, what: String, input: String, target: Double, previous: Double? = nil,
-    _ body: () throws -> Result
+    attempt: Int = runAttempt(), _ body: () throws -> Result
 ) rethrows -> MeasuredResult {
     let before = MemoryUsage.currentFootprintBytes()
     let value = try body()
@@ -149,10 +212,9 @@ public func measureMemory<Result>(
         rule: rule,
         what: what,
         input: input,
-        unit: .bytes,
-        runs: 1,
-        result: Double(delta),
+        bytes: Double(delta),
         target: target,
-        previous: previous
+        previous: previous,
+        attempt: attempt
     )
 }

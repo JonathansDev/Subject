@@ -106,7 +106,8 @@ import Testing
             "log.txt": """
             Test run started.
             Known issue: FG-9 the sample flickers now and then
-            Sample rule 2: add one item, input 1,000 items, 99th percentile 0.42 ms over 2000 runs, target 1.00 ms, passed
+            Sample rule 2: add one item, input 1,000 items, 99th percentile 0.42 ms \
+            (median of rounds 0.50, 0.42, 0.40, 0.42), 2000 runs per round, target 1.00 ms, passed
             Test sampleR1Works() recorded an issue
             Sample rule 1 failed: expected "e", got ""
             Test run ended.
@@ -139,6 +140,45 @@ import Testing
         #expect(result.lines.contains("Sealed rule 1 failed"))
         #expect(!result.lines.contains { $0.contains("expected \"e\"") })
         #expect(result.lines.contains("Sample rule 2 failed: expected 3 results, got 2"))
+    }
+
+    /// Swift Testing's own lines, as `swift test` prints them in CI, for a rule test that failed.
+    private static let swiftTestingLog = """
+        ◇ Test run started.
+        Known issue: FG-9 the sample flickers now and then
+        Sample rule 2: add one item, input 1,000 items, 99th percentile 0.42 ms \
+        (median of rounds 0.50, 0.42, 0.40, 0.42), 2000 runs per round, target 1.00 ms, passed
+        ◇ Test sampleDetail() started.
+        ✔ Test sampleDetail() passed after 0.001 seconds.
+        ◇ Test sampleR1Works() started.
+        ✘ Test sampleR1Works() recorded an issue at A.swift:3:5: Expectation failed: (count → 2) == 3
+        ✘ Test sampleR1Works() failed after 0.002 seconds with 1 issue.
+        ◇ Test sealedR3R4RoundTrip(seed:) started.
+        ✘ Test sealedR3R4RoundTrip(seed:) recorded an issue with 1 argument seed → 7 at B.swift:9:9: \
+        Expectation failed: (text → "ab") == "a"
+        ✘ Test sealedR3R4RoundTrip(seed:) failed after 0.003 seconds with 1 issue.
+        ✘ Test run with 3 tests in 0 suites failed after 0.006 seconds with 2 issues.
+
+        """
+
+    @Test func fugueCheckR8AFailedRuleTestInSwiftTestingsOwnWordsComesFirst() throws {
+        let folder = try Folder(["log.txt": Self.swiftTestingLog])
+        let result = try run([
+            "report", "--log", folder.path("log.txt"), "--tier", "quick", "--seconds", "1", "--target-seconds", "600",
+            "--sealed", "Sealed",
+        ])
+        let first = try #require(result.lines.first)
+        #expect(first.hasPrefix("Sample rule 1 failed: "))
+        #expect(first.contains("Expectation failed: (count → 2) == 3"))
+        #expect(result.lines.contains("Sealed rules 3, 4 failed"))
+        #expect(!result.lines.contains { $0.contains("(text → \"ab\")") || $0.contains("sealedR3R4RoundTrip") })
+        // Every rule line comes before the rest, and Swift Testing's own lines are left out.
+        let ruleLines = ["Sample rule 1 failed", "Sealed rules 3, 4 failed"]
+        let firstOther = try #require(
+            result.lines.firstIndex(where: { line in !ruleLines.contains { line.hasPrefix($0) } }))
+        #expect(result.lines[firstOther...].allSatisfy { !$0.contains(" failed") || $0.hasSuffix(", failed") })
+        #expect(!result.lines.contains { $0.contains("✘") || $0.contains("◇") || $0.contains("✔") })
+        #expect(result.status == 0)
     }
 
     // MARK: Rule 10
