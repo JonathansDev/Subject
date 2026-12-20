@@ -33,16 +33,18 @@ enum RulesCommand {
         }
         blocking = !lines.isEmpty
 
-        let stopped = passedBefore.subtracting(passedNow).sorted()
-        for name in stopped { appendUnique("\(label(test: name, sealed)) no longer passes", to: &lines) }
-        blocking = blocking || !stopped.isEmpty
-
         var found: Set<String> = []
         for file in files where file.relativePath.hasSuffix(".swift") {
             for name in RuleTestName.functionNames(in: try Files.text(of: file.url)) where RuleTestName(name) != nil {
                 found.insert(name)
             }
         }
+
+        // A rule test that no longer exists left through a change to a rule file, which the fingerprints judge.
+        let stopped = passedBefore.intersection(found).subtracting(passedNow).sorted()
+        for name in stopped { appendUnique("\(label(test: name, sealed)) no longer passes", to: &lines) }
+        blocking = blocking || !stopped.isEmpty
+
         let neverPassed = found.subtracting(passedNow).subtracting(passedBefore).sorted()
         for name in neverPassed { appendUnique("\(label(test: name, sealed)) has never passed", to: &lines) }
         blocking = blocking || (options.flags.contains("--acceptance") && !neverPassed.isEmpty)
