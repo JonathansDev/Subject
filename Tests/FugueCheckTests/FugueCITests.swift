@@ -255,6 +255,16 @@ import Testing
         #expect(result.status == 0)
     }
 
+    /// A rule test can only disappear through a change to a rule file, which the fingerprint check already
+    /// judges; once the new fingerprints are stored, the old name is not a test that stopped passing.
+    @Test func rulesRuleTestRenamedInAStoredRuleFileIsNotReportedAsStopped() throws {
+        let root = try folder(["Tests/SampleTests/Rules/A.swift": Self.ruleFile])
+        let list = "\(fingerprint(Self.ruleFile))  SampleTests/Rules/A.swift\n"
+        let result = try rulesRun(root, fingerprints: list, now: "sampleR1Works\n", before: "sampleR1OldName\n")
+        #expect(result.lines.isEmpty)
+        #expect(result.status == 0)
+    }
+
     @Test func rulesSealedSpecShowsNeitherRuleFileNamesNorTestNames() throws {
         let root = try folder(["Tests/SealedTests/Rules/Secret.swift": "@Test func sealedR3R4SecretTopic() {}\n"])
         let result = try rulesRun(
