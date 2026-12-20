@@ -59,21 +59,13 @@ if [[ -n $folder ]]; then
 fi
 
 public=$work/public
-# History without file contents, so the script can tell whether the branch already holds main.
-git clone --quiet --filter=blob:none --no-single-branch https://github.com/$repository.git $public 2>/dev/null \
+git clone --quiet --depth 1 --no-single-branch https://github.com/$repository.git $public 2>/dev/null \
   || fail "could not clone $repository"
 if git -C $public rev-parse --verify --quiet origin/main >/dev/null; then
   [[ $branch == main ]] && fail "the public main changes only through a pull request; work on a branch"
   start=origin/main
   git -C $public rev-parse --verify --quiet origin/$branch >/dev/null && start=origin/$branch
   git -C $public checkout --quiet -B $branch $start || fail "could not switch to $branch"
-  # A branch made before main moved would conflict with it on the sealed core, and GitHub runs
-  # no checks on a conflicting pull request. Recording main as a second parent, while the copy
-  # below decides every file, makes main part of the branch without changing what is copied.
-  if ! git -C $public merge-base --is-ancestor origin/main HEAD; then
-    git -C $public merge --quiet --no-commit --strategy ours origin/main >/dev/null \
-      || fail "could not record main in $branch"
-  fi
 else
   [[ $branch == main ]] || fail "$repository is empty; its first copy comes from main"
   git -C $public checkout --quiet -B main || fail "could not start main"
