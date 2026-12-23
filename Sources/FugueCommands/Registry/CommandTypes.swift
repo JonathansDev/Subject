@@ -42,6 +42,8 @@ public struct CommandReport: Hashable, Sendable {
 
 public enum CommandOutcome: Hashable, Sendable {
     case completed(CommandReport?)
+    /// The change waits for the user to accept it. The details name what waits; running again only adds another.
+    case waiting(CommandReport)
     case unavailable(CommandReport)
     case callerNotAllowed
     /// A required parameter is missing, or one has the wrong type or an unlisted choice.
@@ -76,10 +78,11 @@ public struct Command: Sendable {
     public let unavailableReason: @MainActor @Sendable (any CommandContext) -> CommandText?
     /// An error thrown here becomes `failed`.
     public let run: @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
-    /// Whether `CommandRegistry.run` should gate execution on `unavailableReason` even when the
-    /// caller passes explicit arguments (default `true`; built-in commands whose availability
-    /// depends on explicit arguments check availability inside `run` instead).
-    package let checksAvailabilityWithArguments: Bool
+    /// Whether `CommandRegistry.run` delegates availability checks to `run` instead of calling
+    /// `unavailableReason` up front (default `false`; built-in commands whose availability depends
+    /// on the caller or explicit arguments check availability inside `run` while `unavailableReason`
+    /// still populates the command palette listing).
+    package let delegatesAvailabilityToRun: Bool
 
     public init(
         name: String,
@@ -96,7 +99,7 @@ public struct Command: Sendable {
             summary: summary,
             parameters: parameters,
             agentsMayRun: agentsMayRun,
-            checksAvailabilityWithArguments: true,
+            delegatesAvailabilityToRun: false,
             unavailableReason: unavailableReason,
             run: run
         )
@@ -108,7 +111,7 @@ public struct Command: Sendable {
         summary: CommandText,
         parameters: [CommandParameter] = [],
         agentsMayRun: Bool = false,
-        checksAvailabilityWithArguments: Bool,
+        delegatesAvailabilityToRun: Bool,
         unavailableReason: @escaping @MainActor @Sendable (any CommandContext) -> CommandText? = { _ in nil },
         run: @escaping @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
     ) {
@@ -117,7 +120,7 @@ public struct Command: Sendable {
         self.summary = summary
         self.parameters = parameters
         self.agentsMayRun = agentsMayRun
-        self.checksAvailabilityWithArguments = checksAvailabilityWithArguments
+        self.delegatesAvailabilityToRun = delegatesAvailabilityToRun
         self.unavailableReason = unavailableReason
         self.run = run
     }

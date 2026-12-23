@@ -24,14 +24,14 @@ extension CommandRegistry {
         }
 
         let resolvedArguments: [String: ParameterValue]
-        switch resolveArguments(arguments, for: command.parameters, caller: caller) {
+        switch resolveArguments(arguments, for: command.parameters) {
         case .valid(let values):
             resolvedArguments = values
         case .invalid(let badName):
             return .badParameter(badName)
         }
 
-        if arguments.isEmpty || command.checksAvailabilityWithArguments {
+        if !command.delegatesAvailabilityToRun {
             if let reason = command.unavailableReason(context) {
                 return .unavailable(CommandReport(reason))
             }
@@ -58,8 +58,7 @@ extension CommandRegistry {
 
     private func resolveArguments(
         _ arguments: [String: ParameterValue],
-        for parameters: [CommandParameter],
-        caller: CommandCaller
+        for parameters: [CommandParameter]
     ) -> ArgumentResolution {
         var resolved: [String: ParameterValue] = [:]
         resolved.reserveCapacity(parameters.count)
@@ -81,10 +80,8 @@ extension CommandRegistry {
                     return .invalid(parameter.name)
                 }
                 resolved[parameter.name] = defaultValue
-            case .fromContext(let agentsMustGive):
-                if agentsMustGive, case .agent = caller {
-                    return .invalid(parameter.name)
-                }
+            case .fromContext:
+                break
             }
         }
 

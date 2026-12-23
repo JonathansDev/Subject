@@ -90,7 +90,7 @@ private struct CustomLocalizedFailure: LocalizedError {
             "Sample.typed",
             parameters: [
                 param("limit", .integer, .optional(default: .integer(10))),
-                param("span", .range, .fromContext(agentsMustGive: false)),
+                param("span", .range, .fromContext),
             ],
             agentsMayRun: true
         )
@@ -111,8 +111,8 @@ private struct CustomLocalizedFailure: LocalizedError {
         try registerSample(
             "Sample.replace",
             parameters: [
-                param("scope", .range, .fromContext(agentsMustGive: false)),
-                param("target", .range, .fromContext(agentsMustGive: true)),
+                param("scope", .range, .fromContext),
+                param("target", .range, .fromContext),
             ],
             agentsMayRun: true
         )
@@ -122,8 +122,11 @@ private struct CustomLocalizedFailure: LocalizedError {
         #expect(context.calls.last?.arguments["scope"] == nil)
         #expect(context.calls.last?.arguments["target"] == nil)
 
-        let agentMissingTarget = await registry.run("Sample.replace", caller: .agent("Claude"), context: context)
-        #expect(agentMissingTarget == .badParameter("target"))
+        let agentOmittedBoth = await registry.run("Sample.replace", caller: .agent("Claude"), context: context)
+        #expect(agentOmittedBoth == .completed(nil))
+        #expect(context.calls.last?.caller == .agent("Claude"))
+        #expect(context.calls.last?.arguments["scope"] == nil)
+        #expect(context.calls.last?.arguments["target"] == nil)
 
         let agentWithTarget = await registry.run(
             "Sample.replace", arguments: ["target": .range(2..<5)], caller: .agent("Claude"), context: context
@@ -205,14 +208,20 @@ private struct CustomLocalizedFailure: LocalizedError {
     }
 
     @Test func onlyUserCompletedRunsEnterRecentCommands() async throws {
+        let waitingReport = CommandReport(CommandText("Waiting"), details: ["suggestion": .integer(3)])
         try registerSample("Sample.ok", agentsMayRun: true)
         try registerSample("Sample.needsArg", parameters: [param("text", .text, .required)])
+        try registerSample("Sample.waits", agentsMayRun: true, outcome: .waiting(waitingReport))
         try registerSample("Sample.fails", outcome: .failed(CommandReport(CommandText("Boom"))))
         try registerSample("Sample.blocked", outcome: .unavailable(CommandReport(CommandText("Blocked"))))
         try registerSample("Sample.refused", agentsMayRun: true, outcome: .callerNotAllowed)
 
         _ = await registry.run("Sample.unknown", caller: .user, context: context)
         _ = await registry.run("Sample.needsArg", caller: .user, context: context)
+        let agentWaiting = await registry.run("Sample.waits", caller: .agent("Claude"), context: context)
+        #expect(agentWaiting == .waiting(waitingReport))
+        let userWaiting = await registry.run("Sample.waits", caller: .user, context: context)
+        #expect(userWaiting == .waiting(waitingReport))
         _ = await registry.run("Sample.fails", caller: .user, context: context)
         _ = await registry.run("Sample.blocked", caller: .user, context: context)
         _ = await registry.run("Sample.refused", caller: .user, context: context)
