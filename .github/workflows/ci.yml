@@ -331,7 +331,8 @@ jobs:
         run: |
           source "$RUNNER_TEMP/helpers.zsh"
           check_folders translations
-          print "Every string has its Traditional Chinese."
+          $FUGUE_CI tables Localization --framework Sources
+          print "The modules hold English only, and no table keeps a sentence they lost."
 
       - name: FugueCI coverage
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}

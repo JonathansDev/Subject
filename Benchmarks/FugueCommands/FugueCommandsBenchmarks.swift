@@ -108,8 +108,9 @@ private func makeBenchmarkIndex(commandCount: Int, seed: UInt64) -> CommandIndex
     }
 
     registry.importRecentCommands(recent)
+    registry.language = CommandLanguage("zh-Hant")
     let context = BenchmarkContext(unavailableNames: unavailable)
-    return registry.index(language: "zh-Hant", context: context)
+    return registry.index(context: context)
 }
 
 private func runCounts(for tier: CheckTier) -> (runs: Int, warmUps: Int) {

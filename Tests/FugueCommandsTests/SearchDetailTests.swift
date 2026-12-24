@@ -51,7 +51,8 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
     }
 
     private func search(_ query: String, language: String = "en") -> [CommandMatch] {
-        registry.index(language: language, context: context).search(query)
+        registry.language = CommandLanguage(language)
+        return registry.index(context: context).search(query)
     }
 
     @Test func nonInitialWordLettersDoNotQualifyAsAcronym() throws {
@@ -122,10 +123,12 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
         try register("duplicateLine", english: "Duplicate Line", translations: ["zh-Hant": "複製整行"])
         try register("undo", english: "Undo", translations: ["zh-Hant": "復原"])
 
-        let snapshot = registry.index(language: "zh-Hant", context: context)
+        registry.language = CommandLanguage("zh-Hant")
+        let snapshot = registry.index(context: context)
         let queries = ["", "dl", "刪除", "dline", "undo", "missing"]
         let baseline = queries.map { snapshot.search($0) }
 
+        registry.language = .english
         try register("deleteWord", english: "Delete Word", translations: ["zh-Hant": "刪除單字"])
         registry.unregister("Sample.undo")
         context.unavailable = ["Sample.deleteLine"]
@@ -134,7 +137,8 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
         let concurrentResults = await searchConcurrently(index: snapshot, queries: queries)
         #expect(concurrentResults == baseline)
 
-        let updatedTitles = registry.index(language: "zh-Hant", context: context).search("dl").map(\.title)
+        registry.language = CommandLanguage("zh-Hant")
+        let updatedTitles = registry.index(context: context).search("dl").map(\.title)
         #expect(updatedTitles == ["複製整行", "刪除單字", "刪除整行"])
     }
 
@@ -166,20 +170,20 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
         secondRegistry.importRecentCommands(exported)
         #expect(secondRegistry.exportRecentCommands() == exported)
         #expect(
-            secondRegistry.index(language: "en", context: context).search("dl").map(\.title)
+            secondRegistry.index(context: context).search("dl").map(\.title)
                 == ["Delete Line", "Duplicate Line", "Delete Last Mark"]
         )
 
         secondRegistry.importRecentCommands(["Sample.duplicateLine"])
         #expect(
-            secondRegistry.index(language: "en", context: context).search("dl").map(\.title)
+            secondRegistry.index(context: context).search("dl").map(\.title)
                 == ["Duplicate Line", "Delete Line", "Delete Last Mark"]
         )
 
         secondRegistry.importRecentCommands([])
         #expect(secondRegistry.exportRecentCommands().isEmpty)
         #expect(
-            secondRegistry.index(language: "en", context: context).search("dl").map(\.title)
+            secondRegistry.index(context: context).search("dl").map(\.title)
                 == ["Delete Line", "Duplicate Line", "Delete Last Mark"]
         )
     }
@@ -228,7 +232,7 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
 
             try localRegistry.retire("Prop.legacyAlias", replacedBy: "Prop.c0")
             localRegistry.importRecentCommands(recentNames)
-            let index = localRegistry.index(language: "en", context: localContext)
+            let index = localRegistry.index(context: localContext)
 
             let allMatches = index.search("")
             #expect(allMatches.count == activeNames.count, "empty query completeness, seed \(seed)")

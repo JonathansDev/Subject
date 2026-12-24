@@ -97,29 +97,8 @@ extension CommandRegistry {
             let description = localized.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
             !description.isEmpty
         {
-            let english = String(
-                localized: "Command failed: \(description)",
-                bundle: .module,
-                locale: Locale(identifier: "en")
-            )
-            let traditionalChinese = String(
-                localized: "Command failed: \(description)",
-                bundle: .module,
-                locale: Locale(identifier: "zh-Hant")
-            )
-            return CommandText(english, translations: ["zh-Hant": traditionalChinese])
+            return CommandText(description)
         }
-
-        let english = String(
-            localized: "Command failed.",
-            bundle: .module,
-            locale: Locale(identifier: "en")
-        )
-        let traditionalChinese = String(
-            localized: "Command failed.",
-            bundle: .module,
-            locale: Locale(identifier: "zh-Hant")
-        )
-        return CommandText(english, translations: ["zh-Hant": traditionalChinese])
+        return CommandText("Command failed.")
     }
 }

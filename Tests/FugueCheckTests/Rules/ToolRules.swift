@@ -183,40 +183,68 @@ import Testing
 
     // MARK: Rule 10
 
-    private func catalog(traditionalChinese: String) -> String {
-        """
-        {"sourceLanguage": "en", "version": "1.0", "strings": {
-          "Undo": {"localizations": {
-            "zh-Hant": {"stringUnit": {"state": "translated", "value": "復原"}}}},
-          "Redo": {"localizations": {\(traditionalChinese)}}
-        }}
-        """
-    }
-
-    @Test func fugueCheckR10ACompleteCatalogPasses() throws {
+    @Test func fugueCheckR10AModuleWithOnlyEnglishPasses() throws {
         let folder = try Folder([
-            "Sources/A/Resources/Localizable.xcstrings":
-                catalog(traditionalChinese: #""zh-Hant": {"stringUnit": {"state": "translated", "value": "重做"}}"#)
+            "A/Texts.swift": """
+            /// Not a call: CommandText("Undo", translations: ["ja": "取り消す"])
+            let undo = CommandText("Undo")
+            let long = CommandText(
+                "Say \\"hello\\" twice."
+            )
+            func text(_ sentence: String) -> CommandText { CommandText(sentence) }
+            """
         ])
-        let result = try run(["translations", folder.path("Sources")])
+        let result = try run(["translations", folder.path("A")])
+        #expect(result.lines == [])
         #expect(result.status == 0)
-        #expect(result.lines.isEmpty)
     }
 
     @Test(arguments: [
-        ("", "has no Traditional Chinese"),
-        (#""ja": {"stringUnit": {"state": "translated", "value": "やり直す"}}"#, "has no Traditional Chinese"),
-        (#""zh-Hant": {"stringUnit": {"state": "needs_review", "value": "重做"}}"#, "needs review"),
+        (
+            "Texts.swift", #"let undo = CommandText("Undo", translations: ["ja": "取り消す"])"#,
+            "Texts.swift:1: a text with translations"
+        ),
+        ("Texts.swift", "\nlet undo = CommandText(\n    \"Undo\",\n    translations: table\n)", "Texts.swift:2: a text with translations"),
+        ("Texts.swift", #"let failed = CommandText("Failed: \(reason)")"#, "Texts.swift:1: a text built from parts"),
+        ("Texts.swift", #"let failed = CommandText("Failed: " + reason)"#, "Texts.swift:1: a text built from parts"),
+        ("Resources/Localizable.xcstrings", #"{"strings": {}}"#, "Resources/Localizable.xcstrings: a translation file"),
+        ("Resources/ja.lproj/Other.txt", "x", "Resources/ja.lproj/Other.txt: a translation file"),
     ])
-    func fugueCheckR10AMissingOrUnreviewedTranslationFails(translation: String, finding: String) throws {
-        let folder = try Folder([
-            "Sources/A/Resources/Localizable.xcstrings": catalog(traditionalChinese: translation)
-        ])
-        let result = try run(["translations", folder.path("Sources")])
+    func fugueCheckR10ATranslationInAModuleFails(path: String, content: String, finding: String) throws {
+        let folder = try Folder(["A/\(path)": content])
+        let result = try run(["translations", folder.path("A")])
+        #expect(result.lines == [finding])
         #expect(result.status == 1)
-        #expect(result.lines.count == 1)
-        let line = try #require(result.lines.first)
-        #expect(line.hasSuffix("Localizable.xcstrings: Redo \(finding)"))
+    }
+
+    @Test func fugueCheckR10ATableKeepsNoSentenceTheFrameworkLost() throws {
+        let folder = try Folder([
+            "Sources/A/Texts.swift": "let undo = CommandText(\"Undo\")\nlet quoted = CommandText(\"Say \\\"hello\\\".\")\n",
+            "Sources/B/Texts.swift": "let redo = CommandText(\n    \"Redo\"\n)\n// CommandText(\"Old\")\n",
+            "Localization/ja/Localizable.xcstrings": """
+            {"sourceLanguage": "en", "version": "1.0", "strings": {
+              "Undo": {"localizations": {"ja": {"stringUnit": {"state": "translated", "value": "取り消す"}}}},
+              "Redo": {},
+              "Say \\"hello\\".": {}
+            }}
+            """,
+        ])
+        let arguments = ["tables", folder.path("Localization"), "--framework", folder.path("Sources")]
+        let complete = try run(arguments)
+        #expect(complete.lines == [], "a table may still miss translations")
+        #expect(complete.status == 0)
+
+        try folder.write(#"{"strings": {"Old": {}, "Undo": {}}}"#, to: "Localization/ko/Localizable.xcstrings")
+        let stale = try run(arguments)
+        #expect(stale.lines == ["ko/Localizable.xcstrings: Old is not in the framework"])
+        #expect(stale.status == 1)
+    }
+
+    @Test func fugueCheckR10NoTablesYetIsNoFinding() throws {
+        let folder = try Folder(["Sources/A/Texts.swift": "let undo = CommandText(\"Undo\")\n"])
+        let result = try run(["tables", folder.path("Localization"), "--framework", folder.path("Sources")])
+        #expect(result.lines == [])
+        #expect(result.status == 0)
     }
 
     // MARK: Rule 13

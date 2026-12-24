@@ -1,4 +1,19 @@
-/// A text in English and any other languages, keyed by language code (`zh-Hant`).
+/// The language an app shows, with the table it brings for it. A table is keyed by the English sentence.
+public struct CommandLanguage: Hashable, Sendable {
+    public static var english: CommandLanguage { CommandLanguage("en") }
+
+    /// Such as `zh-Hant`.
+    public let code: String
+    public let table: [String: String]
+
+    public init(_ code: String, table: [String: String] = [:]) {
+        self.code = code
+        self.table = table
+    }
+}
+
+/// A text in English. Fugue's own texts bring no translations; a developer's own commands may, keyed by
+/// language code (`zh-Hant`).
 public struct CommandText: Hashable, Sendable {
     public let english: String
     public let translations: [String: String]
@@ -8,16 +23,33 @@ public struct CommandText: Hashable, Sendable {
         self.translations = translations
     }
 
-    /// The translation, or English when that language has none.
-    public func text(in language: String) -> String {
-        if let exact = translations[language], !exact.isEmpty {
-            return exact
+    /// The text's own translation, else the one in the language's table, else English. A translation for
+    /// `zh-Hant` also serves `zh-Hant-TW`. An empty translation counts as missing.
+    public func text(in language: CommandLanguage) -> String {
+        if !translations.isEmpty {
+            let normalized =
+                language.code.contains("_")
+                ? String(language.code.map { $0 == "_" ? "-" : $0 })
+                : language.code
+            if let exact = translations[normalized], !exact.isEmpty {
+                return exact
+            }
+            if normalized != language.code, let raw = translations[language.code], !raw.isEmpty {
+                return raw
+            }
+            var candidate = normalized
+            while let dash = candidate.lastIndex(of: "-") {
+                let dropped = candidate[candidate.index(after: dash)...]
+                candidate = String(candidate[..<dash])
+                // Do not cross script subtags such as zh-Hant -> zh or zh-Hans -> zh.
+                if dropped.count == 4 { break }
+                if let fallback = translations[candidate], !fallback.isEmpty {
+                    return fallback
+                }
+            }
         }
-        if language == "en" || language.hasPrefix("en-") {
-            return english
-        }
-        if language.hasPrefix("zh-Hant-"), let fallback = translations["zh-Hant"], !fallback.isEmpty {
-            return fallback
+        if let fromTable = language.table[english], !fromTable.isEmpty {
+            return fromTable
         }
         return english
     }
@@ -76,7 +108,8 @@ public struct Command: Sendable {
     public let agentsMayRun: Bool
     /// Nil when the command can run now, otherwise why not.
     public let unavailableReason: @MainActor @Sendable (any CommandContext) -> CommandText?
-    /// An error thrown here becomes `failed`.
+    /// An error thrown here becomes `failed`, with the error's own description as the message, or
+    /// "Command failed." when it has none.
     public let run: @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
     /// Whether `CommandRegistry.run` delegates availability checks to `run` instead of calling
     /// `unavailableReason` up front (default `false`; built-in commands whose availability depends

@@ -17,7 +17,7 @@ struct ToolError: Error, CustomStringConvertible {
 }
 
 enum Tool {
-    static let usage = "usage: FugueCI coverage|translations|rules|platform|report ... (see Contracts/FugueCI.md)"
+    static let usage = "usage: FugueCI coverage|translations|tables|rules|platform|report ... (see Contracts/FugueCI.md)"
 
     /// Runs the subcommand named first and returns the exit status.
     static func run(_ arguments: [String]) -> Int32 {
@@ -28,6 +28,7 @@ enum Tool {
             switch name {
             case "coverage": result = try CoverageCommand.run(rest)
             case "translations": result = try TranslationsCommand.run(rest)
+            case "tables": result = try TablesCommand.run(rest)
             case "rules": result = try RulesCommand.run(rest)
             case "platform": result = try PlatformCommand.run(rest)
             case "report": result = try ReportCommand.run(rest)

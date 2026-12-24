@@ -4,6 +4,10 @@ public final class CommandRegistry {
     var retired: [String: String] = [:]
     var recentCommands: [String] = []
 
+    /// The language of every index made from now on; English at first. The app sets it when it starts and
+    /// again when the user picks another one. Messages in outcomes are read with `CommandText.text(in:)`.
+    public var language: CommandLanguage = .english
+
     public init() {}
 
     /// For apps and extensions, whose owner name may not begin with "Fugue".
@@ -71,7 +75,8 @@ public final class CommandRegistry {
         return listings
     }
 
-    public func index(language: String, context: any CommandContext) -> CommandIndex {
+    public func index(context: any CommandContext) -> CommandIndex {
+        let currentLanguage = language
         var recentRanks: [String: Int] = [:]
         recentRanks.reserveCapacity(recentCommands.count)
         for (rank, name) in recentCommands.enumerated() {
@@ -83,12 +88,12 @@ public final class CommandRegistry {
         var entries: [CommandIndex.Entry] = []
         entries.reserveCapacity(commands.count)
         for command in commands.values {
-            let reason = command.unavailableReason(context)?.text(in: language)
+            let reason = command.unavailableReason(context)?.text(in: currentLanguage)
             entries.append(
                 CommandIndex.Entry(
                     name: command.name,
                     englishTitle: command.title.english,
-                    displayTitle: command.title.text(in: language),
+                    displayTitle: command.title.text(in: currentLanguage),
                     unavailableReason: reason,
                     recentRank: recentRanks[command.name]
                 )

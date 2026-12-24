@@ -140,57 +140,97 @@ import Testing
         #expect(try coverage(root).lines == ["Sample rule 1 has no proof"])
     }
 
-    // MARK: Translations
+    // MARK: Translations and Tables
 
-    @Test func translationsVariationsAreCheckedAndRegionsAreAccepted() throws {
-        let catalog = """
-            {"sourceLanguage": "en", "version": "1.0", "strings": {
-              "Files": {"localizations": {"zh-Hant-TW": {"variations": {"plural": {
-                "one": {"stringUnit": {"state": "translated", "value": "一個檔案"}},
-                "other": {"stringUnit": {"state": "needs_review", "value": "檔案"}}}}}}},
-              "Name": {"localizations": {"zh-Hant-TW": {"stringUnit": {"state": "translated", "value": "名稱"}}}}
-            }}
-            """
-        let root = try folder(["A/Localizable.xcstrings": catalog])
+    @Test func translationsFindsEveryTranslationFileKindAndSkipsHiddenFolders() throws {
+        let root = try folder([
+            "A/Localizable.xcstrings": #"{"strings": {}}"#,
+            "B/Localizable.strings": "\"a\" = \"b\";\n",
+            "C/Localizable.stringsdict": "<plist/>",
+            "D/Localizable.loctable": "{}",
+            "E/zh-Hant.lproj/Localizable.strings": "\"a\" = \"b\";\n",
+            "F/en.lproj/Notes.txt": "x",
+            ".build/Localizable.xcstrings": "not json",
+        ])
         let result = try run(["translations", path(root, "")])
         #expect(result.status == 1)
-        #expect(result.lines == ["A/Localizable.xcstrings: Files needs review"])
+        #expect(
+            result.lines == [
+                "A/Localizable.xcstrings: a translation file",
+                "B/Localizable.strings: a translation file",
+                "C/Localizable.stringsdict: a translation file",
+                "D/Localizable.loctable: a translation file",
+                "E/zh-Hant.lproj/Localizable.strings: a translation file",
+                "F/en.lproj/Notes.txt: a translation file",
+            ]
+        )
     }
 
-    @Test func translationsStringThatIsNotTranslatedIsSkipped() throws {
-        let catalog = """
+    @Test func translationsScannerHandlesCommentsStringsAndNestedBrackets() throws {
+        let source = """
+            /* CommandText("A", translations: ["ja": "a"])
+               /* nested CommandText("B" + "C") */
+               still comment CommandText("D \\(x)") */
+            let ignoredInString = "CommandText(\\"E\\", translations: [:])"
+            let rawSafe = CommandText(#"Literal \\(notInterpolated)"#)
+            let multilineSafe = CommandText(
+                \"\"\"
+                Multi
+                line
+                \"\"\"
+            )
+            let exprVar = CommandText(helper(1 + 2))
+            let nestedWithTranslations = CommandText(
+                "Nested",
+                translations: makeTable(["ja": "a", "ko": "b"])
+            )
+            let rawInterpolated = CommandText(##"Bad \\##(reason)"##)
+            let joinedLiteral = CommandText("Part 1" + "Part 2")
+            """
+        let root = try folder(["Module/Texts.swift": source])
+        let result = try run(["translations", path(root, "Module")])
+        #expect(result.status == 1)
+        #expect(
+            result.lines == [
+                "Texts.swift:13: a text with translations",
+                "Texts.swift:17: a text built from parts",
+                "Texts.swift:18: a text built from parts",
+            ]
+        )
+    }
+
+    @Test func tablesDecodesEscapesRawAndMultilineLiteralsAndRejectsBadCatalog() throws {
+        let source = """
+            let escaped = CommandText("Tab\\tQuote\\"Slash\\\\Apos\\'Uni\\u{00E9}\\nEnd")
+            let raw = CommandText(#"Raw \\"keep\\""#)
+            let multi = CommandText(
+                \"\"\"
+                Line \\
+                one
+                Line two
+                \"\"\"
+            )
+            """
+        let validCatalog = """
             {"sourceLanguage": "en", "version": "1.0", "strings": {
-              "Fugue": {"shouldTranslate": false},
-              "Open": {"localizations": {"zh-Hant": {"stringUnit": {"state": "translated", "value": "開啟"}}}}
+              "Tab\\tQuote\\"Slash\\\\Apos'Uni\\u00e9\\nEnd": {},
+              "Raw \\\\\\"keep\\\\\\"": {},
+              "Line one\\nLine two": {}
             }}
             """
-        let root = try folder(["Localizable.xcstrings": catalog])
-        let result = try run(["translations", path(root, "")])
-        #expect(result.status == 0)
-        #expect(result.lines.isEmpty)
-    }
+        let root = try folder([
+            "Sources/M/Texts.swift": source,
+            "Localization/ja/Localizable.xcstrings": validCatalog,
+            "Localization/.build/Bad.xcstrings": "not json",
+        ])
+        let ok = try run(["tables", path(root, "Localization"), "--framework", path(root, "Sources")])
+        #expect(ok.lines == [])
+        #expect(ok.status == 0)
 
-    @Test(arguments: [
-        #"{"state": "new", "value": "重做"}"#,
-        #"{"state": "translated", "value": ""}"#,
-    ])
-    func translationsUntranslatedUnitHasNoTraditionalChinese(unit: String) throws {
-        let catalog = #"{"strings": {"Redo": {"localizations": {"zh-Hant": {"stringUnit": \#(unit)}}}}}"#
-        let root = try folder(["Localizable.xcstrings": catalog])
-        let result = try run(["translations", path(root, "")])
-        #expect(result.lines == ["Localizable.xcstrings: Redo has no Traditional Chinese"])
-    }
-
-    @Test func translationsCatalogThatIsNotJSONFails() throws {
-        let root = try folder(["Localizable.xcstrings": "not json"])
-        let result = try run(["translations", path(root, "")])
-        #expect(result.status == 1)
-        #expect(result.lines == ["Localizable.xcstrings: cannot be read as a String Catalog"])
-    }
-
-    @Test func translationsHiddenFoldersAreNotSearched() throws {
-        let root = try folder([".build/Localizable.xcstrings": "not json", "Notes.txt": "x"])
-        #expect(try run(["translations", path(root, "")]).status == 0)
+        try Data("not json".utf8).write(to: root.appending(path: "Localization/ja/Localizable.xcstrings"))
+        let bad = try run(["tables", path(root, "Localization"), "--framework", path(root, "Sources")])
+        #expect(bad.status == 1)
+        #expect(bad.lines == ["ja/Localizable.xcstrings: cannot be read as a String Catalog"])
     }
 
     // MARK: Rules
