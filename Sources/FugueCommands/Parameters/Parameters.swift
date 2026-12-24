@@ -33,9 +33,8 @@ public enum ParameterNeed: Hashable, Sendable {
     /// Left out, the command gets this value.
     case optional(default: ParameterValue)
     /// Left out, the command gets nothing and uses what the parameter's summary says, such as the
-    /// selection or the whole document. With `agentsMustGive`, an agent that leaves it out gets
-    /// `badParameter`.
-    case fromContext(agentsMustGive: Bool)
+    /// selection or the whole document.
+    case fromContext
 }
 
 public struct CommandParameter: Hashable, Sendable {

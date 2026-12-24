@@ -89,24 +89,21 @@ private final class RecordingContext: CommandContext {
         #expect(context.calls.map { $0.arguments["matchesCase"] } == [.boolean(false), .boolean(true)])
     }
 
-    @Test func fugueCommandsR4AnAgentMustGiveWhatTheUserMayLeaveOut() async throws {
-        try register(
-            "Sample.insert", parameters: [parameter("range", .range, .fromContext(agentsMustGive: true))],
-            agentsMayRun: true
-        )
+    @Test func fugueCommandsR4WhatComesFromTheContextMayBeLeftOut() async throws {
+        try register("Sample.insert", parameters: [parameter("range", .range, .fromContext)], agentsMayRun: true)
         #expect(await registry.run("Sample.insert", caller: .user, context: context) == .completed(nil))
-        #expect(context.calls.map { $0.arguments["range"] } == [nil])
-        let agent = await registry.run("Sample.insert", caller: .agent("Claude"), context: context)
-        #expect(agent == .badParameter("range"))
-        #expect(context.calls.count == 1)
+        #expect(await registry.run("Sample.insert", caller: .agent("Claude"), context: context) == .completed(nil))
+        #expect(context.calls.map { $0.arguments["range"] } == [nil, nil])
     }
 
     // MARK: Rule 5
 
-    @Test func fugueCommandsR5AllSixOutcomes() async throws {
+    @Test func fugueCommandsR5AllSevenOutcomes() async throws {
         struct Broken: Error {}
         let report = CommandReport(CommandText("Replaced 2"), details: ["replaced": .integer(2)])
         try register("Sample.done", outcome: .completed(report))
+        let waiting = CommandReport(CommandText("Waiting for the user"), details: ["suggestion": .integer(7)])
+        try register("Sample.waits", outcome: .waiting(waiting))
         try register("Sample.needsText", parameters: [parameter("text", .text)])
         try registry.register(
             Command(
@@ -117,6 +114,7 @@ private final class RecordingContext: CommandContext {
         )
 
         #expect(await registry.run("Sample.done", caller: .user, context: context) == .completed(report))
+        #expect(await registry.run("Sample.waits", caller: .user, context: context) == .waiting(waiting))
         #expect(await registry.run("Sample.done", caller: .agent("Claude"), context: context) == .callerNotAllowed)
         #expect(await registry.run("Sample.needsText", caller: .user, context: context) == .badParameter("text"))
         #expect(await registry.run("Sample.nothing", caller: .user, context: context) == .unknownCommand)

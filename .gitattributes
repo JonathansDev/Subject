@@ -1,0 +1,2 @@
+# Scripts/Publish.zsh copies a commit with git archive; the notes stay out of that public copy.
+Marble export-ignore

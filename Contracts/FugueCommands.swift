@@ -41,9 +41,8 @@ public enum ParameterNeed: Hashable, Sendable {
     /// Left out, the command gets this value.
     case optional(default: ParameterValue)
     /// Left out, the command gets nothing and uses what the parameter's summary says, such as the
-    /// selection or the whole document. With `agentsMustGive`, an agent that leaves it out gets
-    /// `badParameter`.
-    case fromContext(agentsMustGive: Bool)
+    /// selection or the whole document.
+    case fromContext
 }
 
 public struct CommandParameter: Hashable, Sendable {
@@ -79,6 +78,8 @@ public struct CommandReport: Hashable, Sendable {
 
 public enum CommandOutcome: Hashable, Sendable {
     case completed(CommandReport?)
+    /// The change waits for the user to accept it. The details name what waits; running again only adds another.
+    case waiting(CommandReport)
     case unavailable(CommandReport)
     case callerNotAllowed
     /// A required parameter is missing, or one has the wrong type or an unlisted choice.
