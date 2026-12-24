@@ -6,7 +6,7 @@
 #   Scripts/Read-Log.zsh <run id>      the id is the number at the end of the run's address
 
 emulate -L zsh
-setopt pipe_fail null_glob
+setopt pipe_fail null_glob extended_glob
 
 root=${0:A:h:h}
 fail() { print -u2 -r -- "Read-Log stopped: $1"; exit 1 }
@@ -16,7 +16,8 @@ phase=$(<$root/Scripts/Phase)
 work=$(mktemp -d) || exit 1
 trap 'rm -rf $work' EXIT
 gh run download $1 --repo JonathansDev/$phase --dir $work >/dev/null || fail "could not download the run's artifacts"
-logs=($work/**/*.sealed)
+# A run on main also keeps its result lists, sealed under another label for the next run to read.
+logs=($work/**/*.sealed~*/(passed-now|measurements).sealed)
 (( ${#logs} )) || fail "the run kept no sealed log"
 for sealed in $logs; do
   security find-generic-password -s "Fugue $phase Key" -w 2>/dev/null \

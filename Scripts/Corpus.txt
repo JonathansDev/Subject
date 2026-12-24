@@ -1,0 +1,34 @@
+# The real files FugueText is tested with in the step and phase tiers (spec FugueCheckTiers, rule 10).
+# Scripts/Corpus.zsh downloads them in CI and throws them away with the machine; they are in no
+# repository. Every address is a fixed version, whose content never changes.
+#
+# <code> <checks> <encoding> <bytes> <SHA-256> <LF> <CRLF> <CR> <address> <licence>
+#
+# checks: all, or content for text written from right to left, whose reading alone is checked.
+# SHA-256 and bytes are of the file as downloaded; the line endings are counted once it is UTF-8.
+# A field that is - is unknown and stops CI, which prints the line with it filled in.
+A1 all UTF-8 4163421 - - - - https://raw.githubusercontent.com/apple/swift-collections/c423e344e9d88520855da70b8e51c38624895e8b/Documentation/Announcement-benchmarks/results.json https://github.com/apple/swift-collections/blob/c423e344e9d88520855da70b8e51c38624895e8b/LICENSE.txt
+A2 all UTF-8 2060479 - - - - https://raw.githubusercontent.com/apple/swift-protobuf/6db58b9bbf3d8302c293950a4f25da55c32bb4ef/Tests/SwiftProtobufTests/generated_swift_names_messages.pb.swift https://github.com/apple/swift-protobuf/blob/6db58b9bbf3d8302c293950a4f25da55c32bb4ef/LICENSE.txt
+A3 all UTF-8 6311337 - - - - https://raw.githubusercontent.com/swiftlang/swift/b0e9f9ed42bd53c629369e0d8fad6f357a174460/utils/api_checker/FrameworkABIBaseline/Swift/API/macos.json https://github.com/swiftlang/swift/blob/b0e9f9ed42bd53c629369e0d8fad6f357a174460/LICENSE.txt
+G1 all UTF-8 13049704 - - - - https://raw.githubusercontent.com/google/brotli/717514a67b3f8abf53365d4471a102a60fff8ef5/js/test_data.js https://github.com/google/brotli/blob/717514a67b3f8abf53365d4471a102a60fff8ef5/LICENSE
+G2 all UTF-8 12369867 - - - - https://raw.githubusercontent.com/google/blockly/7c13b60c0f0e94b228918893880fbd8beb550402/packages/docs/blockly_api.json https://github.com/google/blockly/blob/7c13b60c0f0e94b228918893880fbd8beb550402/LICENSE
+G3 all UTF-8 3881583 - - - - https://raw.githubusercontent.com/google/libphonenumber/48eba20d8b96f304d59d0a0f268949cb68b1103f/resources/geocoding/zh/86.txt https://github.com/google/libphonenumber/blob/48eba20d8b96f304d59d0a0f268949cb68b1103f/LICENSE
+G4 all UTF-8 922430 - - - - https://raw.githubusercontent.com/google/draco/d6c1acf366a9c8745e6f1e96d94c2ddcad279e21/javascript/with_asserts/draco_encoder.js https://github.com/google/draco/blob/d6c1acf366a9c8745e6f1e96d94c2ddcad279e21/LICENSE
+N1 all UTF-8 12478039 - - - - https://raw.githubusercontent.com/anthropics/claude-cookbooks/6456e20168a6041444f863c702f8b742497b27a1/latency_optimization/results/race.jsonl https://github.com/anthropics/claude-cookbooks/blob/6456e20168a6041444f863c702f8b742497b27a1/LICENSE
+N2 all UTF-8 12225158 - - - - https://raw.githubusercontent.com/anthropics/claude-cookbooks/6456e20168a6041444f863c702f8b742497b27a1/capabilities/retrieval_augmented_generation/data/end_to_end_results.json https://github.com/anthropics/claude-cookbooks/blob/6456e20168a6041444f863c702f8b742497b27a1/LICENSE
+C1 all UTF-8 2663312 - - - - https://raw.githubusercontent.com/GITenberg/---_24264/f86ffb9dd67165e3e17c29ab3ea3d29fd5d00d34/24264-0.txt https://www.gutenberg.org/policy/permission.html
+C2 all UTF-8 1863588 - - - - https://raw.githubusercontent.com/GITenberg/-----_23950/9ee977d56a573ec8f2239075559ef0ccca0b2070/23950-0.txt https://www.gutenberg.org/policy/permission.html
+C3 all UTF-8 1631948 - - - - https://raw.githubusercontent.com/GITenberg/---_23863/c87e4e172a2223559b25ada53345b94b2d20aaab/23863-0.txt https://www.gutenberg.org/policy/permission.html
+C4 all UTF-8 968551 - - - - https://raw.githubusercontent.com/GITenberg/------_24162/eac4f1b331b27dc1a77fc28abc0e8f4ffd781fc4/24162-0.txt https://www.gutenberg.org/policy/permission.html
+C5 all UTF-8 712504 - - - - https://raw.githubusercontent.com/GITenberg/---_24029/ef8a20167ef86bf1d3b702bf9f4adebfe6a71bf8/24029-0.txt https://www.gutenberg.org/policy/permission.html
+J1 all SHIFT_JISX0213 2116173 - - - - https://raw.githubusercontent.com/aozorahack/aozorabunko_text/0984f7dc18a2270bdfd2ff99bf14fd1b3ebb4f65/cards/001529/files/50685_ruby_67979/50685_ruby_67979.txt https://www.aozora.gr.jp/guide/kijyunn.html
+J2 all SHIFT_JISX0213 1742057 - - - - https://raw.githubusercontent.com/aozorahack/aozorabunko_text/0984f7dc18a2270bdfd2ff99bf14fd1b3ebb4f65/cards/000311/files/2012_ruby_7800/2012_ruby_7800.txt https://www.aozora.gr.jp/guide/kijyunn.html
+W1 all UTF-8 185213 - - - - https://ko.wikipedia.org/w/index.php?oldid=42979293&action=raw https://creativecommons.org/licenses/by-sa/4.0/
+W2 content UTF-8 596360 - - - - https://ar.wikipedia.org/w/index.php?oldid=78541004&action=raw https://creativecommons.org/licenses/by-sa/4.0/
+W3 content UTF-8 247339 - - - - https://he.wikipedia.org/w/index.php?oldid=44374753&action=raw https://creativecommons.org/licenses/by-sa/4.0/
+W4 all UTF-8 222771 - - - - https://hi.wikipedia.org/w/index.php?oldid=6660116&action=raw https://creativecommons.org/licenses/by-sa/4.0/
+W5 all UTF-8 426370 - - - - https://th.wikipedia.org/w/index.php?oldid=13454230&action=raw https://creativecommons.org/licenses/by-sa/4.0/
+U1 all UTF-8 2827426 - - - - https://raw.githubusercontent.com/swiftlang/swift/b0e9f9ed42bd53c629369e0d8fad6f357a174460/test/stdlib/Inputs/NormalizationTest17.txt https://www.unicode.org/license.txt
+U2 all UTF-8 126568 - - - - https://raw.githubusercontent.com/swiftlang/swift/b0e9f9ed42bd53c629369e0d8fad6f357a174460/test/stdlib/Inputs/GraphemeBreakTest.txt https://www.unicode.org/license.txt
+U3 all UTF-8 669326 - - - - https://raw.githubusercontent.com/unicode-org/unicodetools/2e3bb5013860aca6f16e24e29a46bcdd46327d28/unicodetools/data/emoji/17.0/emoji-test.txt https://www.unicode.org/license.txt
+U4 content UTF-8 6872156 - - - - https://raw.githubusercontent.com/unicode-org/icu/3c0552eff408975ece08742a11899ff8970d12f1/icu4c/source/test/testdata/BidiCharacterTest.txt https://www.unicode.org/license.txt

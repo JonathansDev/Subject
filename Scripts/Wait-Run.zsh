@@ -40,7 +40,8 @@ unstarted='[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) ==
 broken='[.jobs[] | select(.status == "completed"
   and (.conclusion | IN("success", "skipped") | not)
   and ((.conclusion == "cancelled" and (.steps | length) == 0) | not)) | "\(.name): \(.conclusion)"]'
-waiting='[.jobs[] | select(.status != "completed" and (.steps | length) == 0) | .name]'
+# The last job, Public log, needs no Mac and starts only when all others have ended.
+waiting='[.jobs[] | select(.status != "completed" and (.steps | length) == 0 and .name != "Public log") | .name]'
 
 reruns=0
 while true; do

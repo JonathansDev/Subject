@@ -130,6 +130,10 @@ rule_label() { # function name
   (( ${#numbers} > 1 )) && print -rn -- "$best rules ${(j:, :)numbers}" || print -rn -- "$best rule $numbers"
 }
 
+# The tests of real files are off without one; any text will do to show that they reach the contract.
+print -l one two > $work/corpus.txt
+export FUGUE_CORPUS=$work/corpus.txt
+
 # What every body in Contracts/*.swift stops the program with.
 contract_stop='This is a contract, not the module.'
 failures=0

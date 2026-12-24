@@ -1,3 +1,4 @@
 FugueCheck: 1-14 | 11 = ci Dependencies
+FugueCheckTiers: 1-11 | 1 = ci Plan the tier | 2 = ci Tests | 3 = ci Gate | 4 = ci Gate | 8 = ci Tests | 10 = ci Real files | 11 = ci Public log
 FugueCommands: 1-13 | 10 = benchmark fugueCommandsR10Search
 FugueText: 1-14 | 11 = benchmark fugueTextR11Edit

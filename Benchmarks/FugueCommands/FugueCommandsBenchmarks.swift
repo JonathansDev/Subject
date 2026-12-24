@@ -115,11 +115,11 @@ private func makeBenchmarkIndex(commandCount: Int, seed: UInt64) -> CommandIndex
 
 private func runCounts(for tier: CheckTier) -> (runs: Int, warmUps: Int) {
     switch tier {
-    case .quick:
+    case .push:
         return (runs: 2_000, warmUps: 200)
     case .merge:
         return (runs: 2_000, warmUps: 100)
-    case .complete:
+    case .step, .phase:
         return (runs: 5_000, warmUps: 200)
     }
 }

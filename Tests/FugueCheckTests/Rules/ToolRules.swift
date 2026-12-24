@@ -65,27 +65,27 @@ import Testing
     }
 
     @Test func fugueCheckR7TestsBenchmarksAndStepsAllProveRules() throws {
-        let result = try coverage(coverageFolder(), "--acceptance")
+        let result = try coverage(coverageFolder(), "--gate", "Sample")
         #expect(!result.lines.contains { $0.contains("has no proof") })
         #expect(result.status == 0)
     }
 
-    @Test func fugueCheckR7AGapFailsOnlyAtAcceptance() throws {
+    @Test func fugueCheckR7AGapFailsOnlyAtAGate() throws {
         let folder = try coverageFolder()
         try folder.write("@Test func sampleR2Works() {}\n", to: "Tests/SampleTests/Rules/A.swift")
         let ordinary = try coverage(folder)
         #expect(ordinary.lines.filter { $0.contains("has no proof") } == ["Sample rule 1 has no proof"])
         #expect(ordinary.status == 0)
-        let acceptance = try coverage(folder, "--acceptance")
-        #expect(acceptance.lines.contains("Sample rule 1 has no proof"))
-        #expect(acceptance.status == 1)
+        let gate = try coverage(folder, "--gate", "Sample")
+        #expect(gate.lines.contains("Sample rule 1 has no proof"))
+        #expect(gate.status == 1)
     }
 
     @Test func fugueCheckR7AMissingBenchmarkOrStepIsAGap() throws {
         let folder = try coverageFolder()
         try folder.write("print(1)\n", to: "Benchmarks/Sample/main.swift")
         try folder.write("jobs: {}\n", to: "ci.yml")
-        let result = try coverage(folder, "--acceptance")
+        let result = try coverage(folder, "--gate", "Sample")
         #expect(
             result.lines.filter { $0.contains("has no proof") } == [
                 "Sample rule 3 has no proof", "Sample rule 4 has no proof",
@@ -115,15 +115,15 @@ import Testing
             """
         ])
         let log = folder.path("log.txt")
-        let late = try run(["report", "--log", log, "--tier", "quick", "--seconds", "700", "--target-seconds", "600"])
+        let late = try run(["report", "--log", log, "--tier", "push", "--seconds", "700", "--target-seconds", "600"])
         #expect(late.lines.first == "Sample rule 1 failed: expected \"e\", got \"\"")
         #expect(late.lines.contains("Known issue: FG-9 the sample flickers now and then"))
         #expect(late.lines.contains { $0.hasPrefix("Sample rule 2: add one item") })
-        #expect(late.lines.contains("Tier quick took 700 s"))
-        #expect(late.lines.contains("Warning: tier quick took 700 s, target 600 s"))
+        #expect(late.lines.contains("Tier push took 700 s"))
+        #expect(late.lines.contains("Warning: tier push took 700 s, target 600 s"))
         #expect(late.status == 0)
 
-        let onTime = try run(["report", "--log", log, "--tier", "quick", "--seconds", "500", "--target-seconds", "600"])
+        let onTime = try run(["report", "--log", log, "--tier", "push", "--seconds", "500", "--target-seconds", "600"])
         #expect(!onTime.lines.contains { $0.hasPrefix("Warning: tier") })
     }
 
@@ -135,7 +135,7 @@ import Testing
 
             """
         ])
-        let base = ["report", "--log", folder.path("log.txt"), "--tier", "quick", "--seconds", "1", "--target-seconds", "600"]
+        let base = ["report", "--log", folder.path("log.txt"), "--tier", "push", "--seconds", "1", "--target-seconds", "600"]
         let result = try run(base + ["--sealed", "Sealed"])
         #expect(result.lines.contains("Sealed rule 1 failed"))
         #expect(!result.lines.contains { $0.contains("expected \"e\"") })
@@ -164,7 +164,7 @@ import Testing
     @Test func fugueCheckR8AFailedRuleTestInSwiftTestingsOwnWordsComesFirst() throws {
         let folder = try Folder(["log.txt": Self.swiftTestingLog])
         let result = try run([
-            "report", "--log", folder.path("log.txt"), "--tier", "quick", "--seconds", "1", "--target-seconds", "600",
+            "report", "--log", folder.path("log.txt"), "--tier", "push", "--seconds", "1", "--target-seconds", "600",
             "--sealed", "Sealed",
         ])
         let first = try #require(result.lines.first)
@@ -277,9 +277,9 @@ import Testing
     @Test func fugueCheckR13UnfinishedRulesDoNotBlockAMerge() throws {
         let folder = try rulesFolder(now: "sampleR1Works\ndetail\n")
         #expect(try rules(folder).status == 0)
-        let acceptance = try rules(folder, "--acceptance")
-        #expect(acceptance.lines.contains("sampleR2Works has never passed"))
-        #expect(acceptance.status == 1)
+        let gate = try rules(folder, "--gate", "Sample")
+        #expect(gate.lines.contains("sampleR2Works has never passed"))
+        #expect(gate.status == 1)
     }
 
     @Test func fugueCheckR13AChangedRuleTestFails() throws {
@@ -327,5 +327,129 @@ import Testing
         #expect(result.lines.count == 1)
         let line = try #require(result.lines.first)
         #expect(line.hasSuffix("A/Plain.swift:2: #if compiler(>=6.4)"))
+    }
+
+    // MARK: FugueCheckTiers rules 6, 7 and 11
+
+    /// One line of `FugueMutate run`, as Contracts/FugueMutate.md describes it.
+    private func mutant(
+        _ number: Int, _ result: String, generation: String = "macos-26", tests: [String] = [],
+        statement: String = "aaaaaaaaaaaa"
+    ) -> String {
+        let id = String(String(1_000_000_000_000 + number).dropFirst())
+        let names = tests.map { "\"\($0)\"" }.joined(separator: ",")
+        return """
+            {"number":\(number),"id":"\(id)","path":"Sources/Sample/A.swift","line":\(number * 10),"column":5,\
+            "function":"Sample.add(_:)","kind":"logic","original":"&&","statement":"\(statement)","compiles":true,\
+            "generation":"\(generation)","result":"\(result)","tests":[\(names)],"seconds":1.5,"key":"k"}
+            """
+    }
+
+    private func mutationReport(_ results: [String], list: String = "", _ more: String...) throws -> Run {
+        let folder = try Folder(["results.jsonl": results.joined(separator: "\n") + "\n", "Equivalent.txt": list])
+        let base = [
+            "mutation-report", "--module", "Sample", "--results", folder.path("results.jsonl"),
+            "--equivalent", folder.path("Equivalent.txt"),
+        ]
+        return try run(base + more)
+    }
+
+    @Test func fugueCheckTiersR6TheWorstResultOfTheGenerationsCounts() throws {
+        let result = try mutationReport([
+            mutant(1, "caught"), mutant(1, "caught", generation: "macos-27"),
+            mutant(2, "caught", tests: ["SampleTests.A/sampleR3Adds()"]),
+            mutant(
+                2, "survived", generation: "macos-27",
+                tests: ["SampleTests.A/sampleR3Adds()", "SampleTests.A/sampleR1R2Works()", "SampleTests.A/detail()"]),
+            mutant(3, "caught"), mutant(3, "notRun", generation: "macos-27"),
+        ])
+        #expect(
+            result.lines.first
+                == "Sample mutation testing: placed 3, caught 1, equivalent 0, survived 1, did not compile 0, "
+                + "not run 1; rules at survivors: 1, 2, 3")
+        #expect(result.lines.contains("Sources/Sample/A.swift:20:5: logic survived, mutant 000000000002"))
+        #expect(result.status == 0)
+    }
+
+    @Test func fugueCheckTiersR6MoreThanATenthThatDoNotCompileFail() throws {
+        let nine = (1...9).map { mutant($0, "caught") }
+        let eight = nine.dropLast()
+        #expect(try mutationReport(nine + [mutant(10, "notCompiled")]).status == 0, "one in ten is not more than a tenth")
+        #expect(try mutationReport(eight + [mutant(9, "notCompiled")]).status == 1)
+    }
+
+    @Test func fugueCheckTiersR7ASurvivorFailsOnlyAtAGateAndNotOnceListed() throws {
+        let results = [mutant(1, "caught"), mutant(2, "survived")]
+        let summary = "Sample mutation testing: placed 2, caught 1, equivalent "
+        let ordinary = try mutationReport(results)
+        #expect(ordinary.lines.first == summary + "0, survived 1, did not compile 0, not run 0; rules at survivors: none")
+        #expect(ordinary.status == 0)
+        #expect(try mutationReport(results, "--gate").status == 1)
+
+        let list = "# why each is no mistake\n\n000000000002 speed aaaaaaaaaaaa it only skips a cache\n"
+        let listed = try mutationReport(results, list: list, "--gate")
+        #expect(listed.lines == [summary + "1, survived 0, did not compile 0, not run 0; rules at survivors: none"])
+        #expect(listed.status == 0)
+    }
+
+    @Test func fugueCheckTiersR7AMutantThatDidNotRunFailsAtAGate() throws {
+        let results = [mutant(1, "caught"), mutant(2, "notRun")]
+        #expect(try mutationReport(results).status == 0)
+        #expect(try mutationReport(results, "--gate").status == 1)
+    }
+
+    @Test(arguments: [
+        ("000000000002 unlikely aaaaaaaaaaaa nobody does this", "unknown category unlikely"),
+        ("000000000002 speed bbbbbbbbbbbb it only skips a cache", "the statement of 000000000002 has changed"),
+        ("000000000007 speed aaaaaaaaaaaa it only skips a cache", "no mutant 000000000007"),
+        ("000000000002 speed aaaaaaaaaaaa", "not in its form"),
+    ])
+    func fugueCheckTiersR7AWrongEntryExcusesNothing(entry: String, finding: String) throws {
+        let result = try mutationReport([mutant(2, "survived")], list: "# list\n\(entry)\n")
+        #expect(result.lines.contains("Equivalent.txt:2: \(finding)"))
+        #expect(result.lines.first?.contains("equivalent 0, survived 1") == true)
+        #expect(result.status == 1)
+    }
+
+    @Test func fugueCheckTiersR11ASealedModuleShowsOnlyNumbers() throws {
+        let result = try mutationReport(
+            [mutant(1, "caught"), mutant(2, "survived", tests: ["SampleTests.A/sampleR4Holds()"])],
+            list: "000000000009 speed aaaaaaaaaaaa it only skips a cache\n", "--sealed")
+        #expect(
+            result.lines == [
+                "Sample mutation testing: placed 2, caught 1, equivalent 0, survived 1, did not compile 0, "
+                    + "not run 0; rules at survivors: 4",
+                "Equivalent.txt: 1 wrong entries",
+            ])
+        #expect(result.status == 1)
+    }
+
+    @Test func fugueCheckTiersR11ASealedMeasurementShowsOnlyWhetherItPassed() throws {
+        let folder = try Folder([
+            "log.txt": """
+            Sealed rule 2: add one item, input 1,000 items, 99th percentile 0.42 ms \
+            (median of rounds 0.50, 0.42, 0.40, 0.42), 2000 runs per round, target 1.00 ms, passed
+
+            """
+        ])
+        let result = try run([
+            "report", "--log", folder.path("log.txt"), "--tier", "step", "--seconds", "1", "--target-seconds", "600",
+            "--sealed", "Sealed",
+        ])
+        #expect(result.lines.contains("Sealed rule 2: a measurement passed"))
+        #expect(!result.lines.contains { $0.contains("add one item") || $0.contains("0.42") })
+    }
+
+    // MARK: FugueCheckTiers rules 4 and 5
+
+    @Test(arguments: [([], "Tier phase, base seed 42"), (["--mode", "gate"], "Tier phase, base seed 42, gate")])
+    func fugueCheckTiersR4R5TheReportOpensWithTheTierAndItsSeed(more: [String], first: String) throws {
+        let folder = try Folder(["log.txt": "Sample rule 2 failed: expected 3 results, got 2\n"])
+        let result = try run(
+            [
+                "report", "--log", folder.path("log.txt"), "--tier", "phase", "--seconds", "1", "--target-seconds",
+                "600", "--base-seed", "42",
+            ] + more)
+        #expect(Array(result.lines.prefix(2)) == [first, "Sample rule 2 failed: expected 3 results, got 2"])
     }
 }

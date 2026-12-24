@@ -28,19 +28,12 @@ import Testing
         #expect(first.1 == second.1)
     }
 
-    @Test func fugueCheckR1OnlyTheCompleteTierDrawsNewSeeds() {
-        #expect(seeds(for: .quick) == seeds(for: .quick))
-        #expect(seeds(for: .merge) == seeds(for: .merge))
-        #expect(Set(seeds(for: .merge)).isStrictSuperset(of: seeds(for: .quick)))
-        #expect(!seeds(for: .quick).isEmpty)
-        #expect(seeds(for: .complete) != seeds(for: .complete))
-    }
-
     @Test func fugueCheckR1PropertyTestsTakeTheSeedsOfTheTierCIRuns() {
-        #expect(CheckTier(environment: [:]) == .quick)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "quick"]) == .quick)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "merge"]) == .merge)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "complete"]) == .complete)
+        #expect(CheckTier(environment: [:]) == .push)
+        for tier in CheckTier.allCases {
+            #expect(CheckTier(environment: ["FUGUE_TIER": tier.rawValue]) == tier)
+        }
+        #expect(CheckTier.allCases.map(\.rawValue) == ["push", "merge", "step", "phase"])
         #expect(CheckTier.current == CheckTier(environment: ProcessInfo.processInfo.environment))
     }
 

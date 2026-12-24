@@ -4,6 +4,8 @@
 # it on every artifact before uploading. A sealed file is skipped, since only the key opens it.
 #
 #   Scripts/Public-Check.zsh <file or folder>...
+#   Scripts/Public-Check.zsh --names <file>      only write the names there, one per line; CI encrypts
+#                                                that file and looks for them in the run's own log
 #
 # It reads the names from this checkout, so it runs where the core is open. It prints each file that
 # names one and how many, never the names, because its own output may be public.
@@ -35,6 +37,11 @@ for module in ${(f)"$(jq -r 'keys[]' $root/Scripts/Layers.json)"}; do
 done
 names=(${(u)names})
 (( ${#names} )) || fail "found no names to look for; open the core first"
+if [[ $1 == --names ]]; then
+  [[ -n $2 ]] || fail "--names needs a file"
+  print -rl -- $names > $2 || exit 2
+  exit 0
+fi
 
 list=$(mktemp) || exit 2
 trap 'rm -f $list' EXIT

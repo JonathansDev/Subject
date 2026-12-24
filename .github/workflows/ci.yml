@@ -1,13 +1,17 @@
-# Fugue's only CI setup; FugueCheck's spec says what it runs. It runs only in a public Phase
-# repository, never in the private Fugue repository. The log is public: steps print only diagnostics
-# and rule numbers, and the full output is sealed and kept as an artifact (Scripts/Read-Log.zsh).
+# Fugue's only CI setup; the specs FugueCheck and FugueCheckTiers say what it runs. It runs only in a
+# public Phase repository, never in the private Fugue repository. The log is public: steps print only
+# diagnostics and rule numbers, and the full output is sealed and kept as an artifact
+# (Scripts/Read-Log.zsh).
 #
-# Three tiers (FugueCheck rule 12), all in the `checks` job below:
-#   quick     every push, on xcode-27 only
+# Four tiers, all in the `checks` job below:
+#   push      every push, on xcode-27 only
 #   merge     pull requests into main, on xcode-27 and macos-26; both are required checks
-#   complete  once a day when main has new commits, and by hand for a Phase's acceptance
-#             (input `acceptance`), on xcode-27 and macos-26; the daily run is not a required check
-# FUGUE_TIER carries the tier name (quick, merge or complete) into the build and test environment.
+#   step      one spec finished: by hand with `spec`, and once a day for the specs whose module
+#             changed on main; new seeds, on both generations
+#   phase     before a Phase is accepted, by hand: `explore` draws new seeds and only reports, `gate`
+#             runs with a given base seed and fails on anything left over
+# FUGUE_TIER carries the tier's name into the build and test environment. The last two take at most 3
+# of the 5 Macs a free account has at once, so a push never waits for them.
 
 name: CI
 
@@ -16,25 +20,57 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '23 2 * * *'
+    # 10:05 in Taiwan, away from the full hour, when GitHub's queue is longest.
+    - cron: '5 2 * * *'
   workflow_dispatch:
     inputs:
-      acceptance:
-        description: 'Phase acceptance: a coverage gap, a rule test that never passed or a failing new-seed input fails the run'
+      tier:
+        description: 'step, phase, or daily to do what the schedule does'
+        type: choice
+        options: [step, phase, daily]
+        default: step
+      spec:
+        description: 'step: the spec, such as FugueCommands'
+        type: string
+        default: ''
+      mode:
+        description: 'phase: explore or gate'
+        type: choice
+        options: [explore, gate]
+        default: explore
+      base_seed:
+        description: 'the base seed; the run id when left out, and needed for a gate'
+        type: string
+        default: ''
+      plan_only:
+        description: 'only print what would run'
+        type: boolean
+        default: false
+      pretend_changed:
+        description: 'daily: act as if these modules had changed, separated by spaces'
+        type: string
+        default: ''
+      pretend_busy:
+        description: 'daily: act as if a step or phase run started by hand were under way'
         type: boolean
         default: false
 
 permissions:
   contents: read
 
+# A new push replaces the checks of the one before. A step or phase run is never cancelled, nor
+# pushed out of the queue.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    ${{ (github.event_name == 'push' || github.event_name == 'pull_request')
+    && format('ci-{0}-{1}', github.event_name, github.ref)
+    || format('ci-deep-{0}-{1}', inputs.spec || inputs.tier || 'daily', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 jobs:
   contracts:
     name: Contracts
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !github.event.repository.private && (github.event_name == 'push' || github.event_name == 'pull_request') }}
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -67,60 +103,159 @@ jobs:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       run: ${{ steps.plan.outputs.run }}
       tier: ${{ steps.plan.outputs.tier }}
-      runners: ${{ steps.plan.outputs.runners }}
-      acceptance: ${{ steps.plan.outputs.acceptance }}
+      title: ${{ steps.plan.outputs.title }}
+      specs: ${{ steps.plan.outputs.specs }}
+      mode: ${{ steps.plan.outputs.mode }}
+      base_seed: ${{ steps.plan.outputs.base_seed }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+      mutant_modules: ${{ steps.plan.outputs.mutant_modules }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Plan the tier
         id: plan
         env:
           EVENT: ${{ github.event_name }}
-          ACCEPTANCE: ${{ inputs.acceptance }}
+          INPUT_TIER: ${{ inputs.tier }}
+          INPUT_SPEC: ${{ inputs.spec }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_SEED: ${{ inputs.base_seed }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+          PRETEND_CHANGED: ${{ inputs.pretend_changed }}
+          PRETEND_BUSY: ${{ inputs.pretend_busy }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=true
-          acceptance=false
+          stop() { echo "$1"; exit 1; }
+          run=true daily=false specs= mode= base_seed=
           case "$EVENT" in
-            push) tier=quick; runners='["xcode-27"]' ;;
-            pull_request) tier=merge; runners='["xcode-27","macos-26"]' ;;
-            *) tier=complete; runners='["xcode-27","macos-26"]' ;;
+            push) tier=push ;;
+            pull_request) tier=merge ;;
+            schedule) tier=step daily=true ;;
+            *)
+              case "$INPUT_TIER" in
+                daily) tier=step daily=true ;;
+                step|phase) tier=$INPUT_TIER ;;
+                *) stop "The tier is step, phase or daily." ;;
+              esac ;;
           esac
-          if [ "$EVENT" = schedule ]; then
-            since=$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-            count=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&since=$since&per_page=1" --jq 'length')
-            [ "$count" -gt 0 ] || run=false
+          # Every spec with a module of its own; FugueCheckTiers has none and is only judged at a gate.
+          modules=$(sed -n 's/^\([A-Za-z]*\):.*/\1/p' Coverage/Rules.txt | grep -v '^FugueCheckTiers$')
+
+          if [ "$daily" = true ]; then
+            if [ "$EVENT" = schedule ] || [ -z "$PRETEND_CHANGED" ]; then
+              before=$(git rev-list -1 --first-parent --before='25 hours ago' origin/main)
+              [ -n "$before" ] || before=$(git hash-object -t tree /dev/null)
+              files=$(git diff --name-only "$before" origin/main)
+              changed=$(echo "$files" | sed -n 's|^Sources/\([^/]*\)/.*|\1|p')
+              # A copy seals the core anew each time, so the sealed modules count as changed with every copy.
+              if echo "$files" | grep -q '^Sealed/'; then changed="$changed $(sed -n 's|^Sources/||p' Scripts/Core-Paths)"; fi
+            else
+              changed=$PRETEND_CHANGED
+            fi
+            for module in $modules; do
+              case " $(echo $changed) " in *" $module "*) specs="$specs $module" ;; esac
+            done
+            specs=$(echo $specs)
+            busy=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event workflow_dispatch --limit 50 \
+              --json databaseId,status --jq "[.[] | select(.status != \"completed\" and .databaseId != $GITHUB_RUN_ID)] | length")
+            if [ "$EVENT" != schedule ] && [ "$PRETEND_BUSY" = true ]; then busy=1; fi
+            if [ -z "$specs" ]; then run=false; echo "No module changed on main in the last 25 hours."; fi
+            if [ "$busy" -gt 0 ]; then run=false; echo "A step or phase run started by hand is under way."; fi
+          elif [ "$tier" = step ]; then
+            specs=$INPUT_SPEC
+            echo "$modules" | grep -qx -- "$specs" || stop "A step names one spec: $(echo $modules)."
+          elif [ "$tier" = phase ]; then
+            mode=$INPUT_MODE
+            if [ "$mode" = gate ]; then
+              [ -n "$INPUT_SEED" ] || stop "A gate needs the base seed it was given before."
+              specs=$(sed -n 's/^\([A-Za-z]*\):.*/\1/p' Coverage/Rules.txt | tr '\n' ' ')
+              specs=$(echo $specs)
+            fi
           fi
-          if [ "$EVENT" = workflow_dispatch ] && [ "$ACCEPTANCE" = true ]; then acceptance=true; fi
+          case "$tier" in
+            step|phase)
+              base_seed=${INPUT_SEED:-$GITHUB_RUN_ID}
+              case "$base_seed" in *[!0-9]*) stop "The base seed is a number." ;; esac ;;
+          esac
+
+          job() { printf '{"runner":"%s","part":%s,"parts":%s,"label":"%s"}' "$1" "$2" "$3" "$4"; }
+          case "$tier" in
+            push) title=Push jobs="[$(job xcode-27 1 1 xcode-27)]" ;;
+            merge|step)
+              title=Merge
+              [ "$tier" = merge ] || title=Step
+              jobs="[$(job xcode-27 1 1 xcode-27),$(job macos-26 1 1 macos-26)]" ;;
+            phase)
+              title=Phase jobs=
+              for part in 1 2 3; do
+                for runner in xcode-27 macos-26; do jobs="$jobs,$(job $runner $part 3 "$runner part $part")"; done
+              done
+              jobs="[${jobs#,}]" ;;
+          esac
+          # The modules whose mutants run: a step's own, in a phase all of them. The bigger the module, the
+          # more Macs share its mutants on each generation.
+          mutant_modules= mutants=
+          case "$tier" in
+            step) mutant_modules=$specs ;;
+            phase) mutant_modules=$(echo $modules) ;;
+          esac
+          for module in $mutant_modules; do
+            case "$module" in FugueText) shares=3 ;; *) shares=1 ;; esac
+            for part in $(seq $shares); do
+              for runner in xcode-27 macos-26; do
+                mutants="$mutants,$(job $runner $part $shares "$module $runner part $part" | sed "s/}$/,\"module\":\"$module\"}/")"
+              done
+            done
+          done
+          mutants="[${mutants#,}]"
+          if [ "$PLAN_ONLY" = true ]; then run=false; fi
           {
             echo "run=$run"
             echo "tier=$tier"
-            echo "runners=$runners"
-            echo "acceptance=$acceptance"
+            echo "title=$title"
+            echo "specs=$specs"
+            echo "mode=$mode"
+            echo "base_seed=$base_seed"
+            echo "jobs=$jobs"
+            echo "mutants=$mutants"
+            echo "mutant_modules=$mutant_modules"
           } >> "$GITHUB_OUTPUT"
-          echo "Tier $tier, run $run, acceptance $acceptance"
+          echo "Tier $tier, run $run, specs: ${specs:-none}, mode: ${mode:-none}, base seed: ${base_seed:-none}"
 
   checks:
-    name: ${{ needs.plan.outputs.tier == 'quick' && 'Quick' || (needs.plan.outputs.tier == 'merge' && 'Merge' || 'Complete') }} (${{ matrix.runner }})
+    name: ${{ needs.plan.outputs.title }} (${{ matrix.label }})
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ needs.plan.outputs.tier == 'complete' && 360 || 120 }}
+    timeout-minutes: ${{ (needs.plan.outputs.tier == 'step' || needs.plan.outputs.tier == 'phase') && 330 || 120 }}
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        runner: ${{ fromJSON(needs.plan.outputs.runners) }}
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     defaults:
       run:
         shell: zsh -e -o pipefail {0}
     env:
       TIER: ${{ needs.plan.outputs.tier }}
+      SPECS: ${{ needs.plan.outputs.specs }}
+      MODE: ${{ needs.plan.outputs.mode }}
+      BASE_SEED: ${{ needs.plan.outputs.base_seed }}
+      PART: ${{ matrix.part }}
+      PARTS: ${{ matrix.parts }}
       FUGUE_TIER: ${{ needs.plan.outputs.tier }}
-      ACCEPTANCE: ${{ needs.plan.outputs.acceptance }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,138 +268,47 @@ jobs:
       - name: Prepare
         id: prepare
         run: |
-          tier_value=${FUGUE_TIER-quick}
+          tier_value=${FUGUE_TIER-push}
           case "$tier_value" in
-            quick|merge|complete) ;;
+            push|merge|step|phase) ;;
             *)
-              print "Invalid FUGUE_TIER '${tier_value}': expected quick, merge, or complete."
+              print "Invalid FUGUE_TIER '${tier_value}': expected push, merge, step or phase."
               exit 1
               ;;
           esac
           print "Tier: $tier_value"
-          cat > "$RUNNER_TEMP/helpers.zsh" <<'HELPERS'
-          setopt extended_glob
-          log=$RUNNER_TEMP/Checks.log
-
-          dev_frameworks=$(xcode-select -p)/Platforms/MacOSX.platform/Developer/Library/Frameworks
-          testing_build_flags=()
-          if [[ -d $dev_frameworks ]]; then
-            testing_build_flags=(-Xswiftc -F -Xswiftc "$dev_frameworks" -Xlinker -F -Xlinker "$dev_frameworks")
+          if [[ -n $BASE_SEED ]]; then
+            print "Base seed: $BASE_SEED"
+            print "FUGUE_BASE_SEED=$BASE_SEED" >> "$GITHUB_ENV"
           fi
-
-          # Prints only compiler diagnostics (file:line:column: error|warning: message) and top-level
-          # error lines, never source snippets. Any diagnostic referencing Scripts/Core-Paths prints only
-          # "<Module>: build error, details in the sealed log".
-          filter_build_diagnostics() { # file
-            local file=$1 line esc=$'\e' entry mod matched_core
-            local -a core_entries=(${(f)"$(<Scripts/Core-Paths)"})
-            local -A seen
-            while IFS= read -r line; do
-              line=${line//${esc}\[[0-9;]#m/}
-              line=${line//${esc}\]8;;[^${esc}]#${esc}\\/}
-              line=${line#\`- }
-              line=${line#"${line%%[![:space:]]*}"}
-              line=${line//\/private${PWD}\//}
-              line=${line//${PWD}\//}
-              if [[ $line != (#b)([^ ]##.swift):<->:<->:\ (error|warning):\ * && $line != error:\ * ]]; then
-                continue
-              fi
-              line=${line%% Command line:*}
-              matched_core=
-              for entry in $core_entries; do
-                [[ -z $entry ]] && continue
-                if [[ $line == $entry || $line == $entry/* || $line == $entry:* || $line == *" $entry/"* || $line == *" $entry:"* || $line == *"'$entry/"* || $line == *"\"$entry/"* ]]; then
-                  matched_core=$entry
-                  break
-                fi
-              done
-              if [[ -n $matched_core ]]; then
-                mod=${matched_core#*/}
-                mod=${mod%%/*}
-                mod=${mod%.swift}
-                mod=${mod%Tests}
-                line="$mod: build error, details in the sealed log"
-              fi
-              (( ${+seen[$line]} )) && continue
-              seen[$line]=1
-              print -r -- $line
-            done < "$file"
-            return 0
-          }
-
-          # Runs a build command. Its whole output goes to the log file that CI seals; a failure prints
-          # filtered diagnostics only, with sealed core paths redacted to module names.
-          quiet_build() { # label command...
-            local label=$1 out=$RUNNER_TEMP/build-output.txt
-            shift
-            print "== $label" >> $log
-            if "$@" > $out 2>&1; then
-              cat $out >> $log
-              return 0
-            fi
-            cat $out >> $log
-            print "$label failed:"
-            filter_build_diagnostics $out
-            return 1
-          }
-
-          # The specs whose modules Scripts/Core-Paths seals.
-          sealed_specs() {
-            local line
-            for line in ${(f)"$(<Scripts/Core-Paths)"}; do
-              if [[ $line == Tests/(#b)([A-Za-z]##)Tests ]]; then print -r -- $match[1]; fi
-            done
-            return 0
-          }
-
-          # The folders of Scripts/Core-Paths that hold sources.
-          sealed_folders() {
-            local line
-            for line in ${(f)"$(<Scripts/Core-Paths)"}; do
-              if [[ $line == (Sources|Apps)/* ]]; then print -r -- $line; fi
-            done
-            return 0
-          }
-
-          # The test targets listed in Scripts/Core-Paths.
-          sealed_test_targets() {
-            local line
-            for line in ${(f)"$(<Scripts/Core-Paths)"}; do
-              if [[ $line == Tests/(#b)([^/]##) ]]; then print -r -- $match[1]; fi
-            done
-            return 0
-          }
-
-          # --sealed <Spec> for every sealed spec, in the array sealed_flags.
-          sealed_flags=()
-          for spec in $(sealed_specs); do sealed_flags+=(--sealed $spec); done
-
-          # Runs a FugueCI command on every module folder. A sealed module's findings go only to the log
-          # file; the public log gets their number.
-          check_folders() { # command
-            local command=$1 folder output line failures=0
-            local -a sealed=($(sealed_folders))
-            for folder in Sources/*(/N) Apps/*(/N); do
-              if output=$($FUGUE_CI $command $folder); then continue; fi
-              failures=1
-              { print "== $command $folder"; print -r -- $output } >> $log
-              if (( ${sealed[(Ie)$folder]} )); then
-                print "$folder: ${#${(f)output}} findings; the sealed log lists them."
-              else
-                for line in ${(f)output}; do print -r -- "$folder/$line"; done
-              fi
-            done
-            return $failures
-          }
-          HELPERS
+          if [[ $tier_value == phase ]]; then
+            print "FUGUE_SEED_RANGE=$(( 51200 * (PART - 1) / PARTS ))-$(( 51200 * PART / PARTS - 1 ))" >> "$GITHUB_ENV"
+          fi
           : >> "$RUNNER_TEMP/rules-private.txt"
           : >> "$RUNNER_TEMP/failed-ids.txt"
           print "FUGUE_CI=$PWD/.build/release/FugueCI" >> "$GITHUB_ENV"
 
+      # What the last job looks for in this run's own public log, encrypted because it names the core.
+      - name: Names the log may not show
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && strategy.job-index == 0 }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          zsh Scripts/Public-Check.zsh --names "$RUNNER_TEMP/names.txt"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -salt -pass env:FUGUE_KEY \
+            -in "$RUNNER_TEMP/names.txt" -out "$RUNNER_TEMP/names.enc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && strategy.job-index == 0 }}
+        with:
+          name: Names
+          path: ${{ runner.temp }}/names.enc
+          retention-days: 1
+          overwrite: true
+
       - name: Dependencies
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           if ! swift package describe --type json > "$RUNNER_TEMP/package.json" 2> "$RUNNER_TEMP/describe.txt"; then
             cat "$RUNNER_TEMP/describe.txt" >> $log
             print "The package does not load:"
@@ -316,20 +360,20 @@ jobs:
         id: buildtool
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           quiet_build "FugueCI build" swift build -c release --product FugueCI
 
       - name: FugueCI platform
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           check_folders platform
           print "Code for one system version stays in Platform folders."
 
       - name: FugueCI translations
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           check_folders translations
           $FUGUE_CI tables Localization --framework Sources
           print "The modules hold English only, and no table keeps a sentence they lost."
@@ -337,10 +381,9 @@ jobs:
       - name: FugueCI coverage
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         run: |
-          flags=()
-          if [[ $ACCEPTANCE == true ]]; then flags+=(--acceptance); fi
+          source Scripts/CI-Helpers.zsh
           $FUGUE_CI coverage --list Coverage/Rules.txt --tests Tests --benchmarks Benchmarks \
-            --ci .github/workflows/ci.yml $flags
+            --ci .github/workflows/ci.yml $gate_flags
 
       - name: Previous results
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -370,7 +413,7 @@ jobs:
         id: release
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           quiet_build "Release build" swift build -c release $testing_build_flags
           print "The release build has no errors and no warnings."
 
@@ -378,7 +421,7 @@ jobs:
         id: testbuild
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           quiet_build "Test build" swift build --build-tests $testing_build_flags
           quiet_build "Test tool build" swift build --product FugueCI $testing_build_flags
           print "The tests build."
@@ -387,7 +430,7 @@ jobs:
         id: tests
         if: ${{ !cancelled() && steps.testbuild.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           list=$RUNNER_TEMP/test-list.txt
           if ! swift test list --skip-build > $list 2>&1; then
             { print "== Test list"; cat $list } >> $log
@@ -400,49 +443,87 @@ jobs:
             print "No tests were listed; the sealed log says why."
             exit 1
           fi
-          # Every test runs in a process of its own, so a test that stops the program is one failed test
-          # and the others still run. A failed test is not run again.
-          : >| "$RUNNER_TEMP/passed-now.txt"
-          : >| "$RUNNER_TEMP/failed-ids.txt"
-          : >| "$RUNNER_TEMP/failed-names.txt"
+          # The tests of real files need one, and have a step of their own.
+          print -rl -- ${(M)tests:#*.CorpusRules/*} >| "$RUNNER_TEMP/corpus-tests.txt"
+          tests=(${tests:#*.CorpusRules/*})
+          case $TIER in
+            step) limit=3600 ;;
+            phase) limit=14400 ;;
+            *) limit=600 ;;
+          esac
+          print -rl -- $tests >| "$RUNNER_TEMP/tests.txt"
           start=$SECONDS
-          for id in $tests; do
-            name=${${id##*/}%%\(*}
-            pattern=${${${id//./\\.}//\(/\\(}//\)/\\)}
-            succeeded=0
-            if swift test --skip-build --disable-xctest --filter $pattern > "$RUNNER_TEMP/one.txt" 2>&1; then succeeded=1; fi
-            output=$(<"$RUNNER_TEMP/one.txt")
-            { print "== $id"; print -r -- $output } >> $log
-            # A filter that matches nothing also exits with 0, so the test must have started.
-            if (( succeeded )) && [[ $output == *"Test $name("*") started"* ]]; then
-              print -r -- $name >> "$RUNNER_TEMP/passed-now.txt"
-            else
-              print -r -- $id >> "$RUNNER_TEMP/failed-ids.txt"
-              print -r -- $name >> "$RUNNER_TEMP/failed-names.txt"
-            fi
-          done
+          zsh Scripts/Run-Tests.zsh "$RUNNER_TEMP/tests.txt" "$RUNNER_TEMP/tests" 3 $limit
+          cat "$RUNNER_TEMP/tests/output.txt" >> $log
+          cp "$RUNNER_TEMP/tests/"{passed-now,failed-ids,failed-names}.txt "$RUNNER_TEMP/"
           print $(( SECONDS - start )) > "$RUNNER_TEMP/tests-seconds"
           failed=$(wc -l < "$RUNNER_TEMP/failed-ids.txt" | tr -d ' ')
           print "${#tests} tests ran and $failed did not pass; FugueCI rules and the report say which rules."
 
+      # In the step and phase tiers every real file is a run of its own for each test of them. Elsewhere,
+      # a test of them that passed in the last such run on main still counts as passed.
+      - name: Real files
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: |
+          source Scripts/CI-Helpers.zsh
+          corpus_tests=(${(f)"$(<"$RUNNER_TEMP/corpus-tests.txt")"})
+          (( ${#corpus_tests} )) || { print "No test needs a real file."; exit 0 }
+          if [[ $TIER != phase && ! ( $TIER == step && " $SPECS " == *" FugueText "* ) ]]; then
+            for id in $corpus_tests; do
+              name=${${id##*/}%%\(*}
+              if grep -qxF -- $name "$RUNNER_TEMP/previous/passed-now.txt" 2> /dev/null; then
+                print -r -- $name >> "$RUNNER_TEMP/passed-now.txt"
+              fi
+            done
+            print "This tier downloads no real files."
+            exit 0
+          fi
+          downloaded=1
+          zsh Scripts/Corpus.zsh "$RUNNER_TEMP/corpus" --share $PART/$PARTS || downloaded=0
+          files=("$RUNNER_TEMP/corpus/"*.txt(N))
+          for file in $files; do
+            for id in $corpus_tests; do print -r -- "FUGUE_CORPUS=$file $id"; done
+          done >| "$RUNNER_TEMP/corpus-list.txt"
+          start=$SECONDS
+          # Two at once: a file of 13 MB and its undo history take a few gigabytes of the Mac's memory.
+          zsh Scripts/Run-Tests.zsh "$RUNNER_TEMP/corpus-list.txt" "$RUNNER_TEMP/corpus-tests" 2 3600
+          cat "$RUNNER_TEMP/corpus-tests/output.txt" >> $log
+          print $(( SECONDS - start )) > "$RUNNER_TEMP/corpus-seconds"
+          failed=$(<"$RUNNER_TEMP/corpus-tests/failed-ids.txt")
+          for file in $files; do
+            if [[ $failed == *"FUGUE_CORPUS=$file "* ]]; then print "${${file:t}%%.*}: failed"; else print "${${file:t}%%.*}: passed"; fi
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+          for id in $corpus_tests; do
+            name=${${id##*/}%%\(*}
+            if [[ $failed == *" $id"* ]]; then
+              print -r -- $id >> "$RUNNER_TEMP/failed-ids.txt"
+              print -r -- $name >> "$RUNNER_TEMP/failed-names.txt"
+            elif (( downloaded && ${#files} )); then
+              print -r -- $name >> "$RUNNER_TEMP/passed-now.txt"
+            fi
+          done
+          (( downloaded ))
+
+      # An exploring phase run only reports, so in it this step, the measurements and the gate may fail.
       - name: FugueCI rules
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' && steps.tests.outcome == 'success' }}
+        continue-on-error: ${{ needs.plan.outputs.mode == 'explore' }}
         env:
           RULE_FINGERPRINTS: ${{ vars.RULE_FINGERPRINTS }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           print -r -- "$RULE_FINGERPRINTS" > "$RUNNER_TEMP/fingerprints.txt"
           args=(--tests Tests --fingerprints "$RUNNER_TEMP/fingerprints.txt"
-            --passed-before "$RUNNER_TEMP/previous/passed-now.txt" --passed-now "$RUNNER_TEMP/passed-now.txt")
-          if [[ $ACCEPTANCE == true ]]; then args+=(--acceptance); fi
+            --passed-before "$RUNNER_TEMP/previous/passed-now.txt" --passed-now "$RUNNER_TEMP/passed-now.txt" $gate_flags)
           # The first run keeps the names for the gate below; only the second one prints.
           $FUGUE_CI rules $args > "$RUNNER_TEMP/rules-private.txt" || true
           $FUGUE_CI rules $args $sealed_flags
 
       - name: Measurements
-        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && matrix.part == 1 }}
+        continue-on-error: ${{ needs.plan.outputs.mode == 'explore' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           : >| "$RUNNER_TEMP/measurements.txt"
           export FUGUE_PREVIOUS_MEASUREMENTS=$RUNNER_TEMP/previous/measurements.txt
           if [[ -d $dev_frameworks ]]; then
@@ -463,12 +544,33 @@ jobs:
           fi
           print "$(wc -l < "$RUNNER_TEMP/measurements.txt" | tr -d ' ') measurements."
 
+      # It is a package of its own, so nothing it depends on reaches the framework. Both generations
+      # must build it; its tests change only with it, so a push does without them.
+      - name: Mutation tool
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && needs.plan.outputs.tier == 'merge' }}
+        run: |
+          source Scripts/CI-Helpers.zsh
+          [[ -d Tools/FugueMutate ]] || { print "The mutation tool is not built yet."; exit 0 }
+          pinned=$(jq -r '.pins[] | "\(.identity) \(.state.version) \(.state.revision)"' Tools/FugueMutate/Package.resolved)
+          if [[ $pinned != "swift-syntax 604.0.0 050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf" ]]; then
+            print "The mutation tool may depend on swift-syntax 604.0.0 alone."
+            exit 1
+          fi
+          # Its tests hold only made-up source, so their output may be read by anyone.
+          quiet_build "FugueMutate test build" swift build --build-tests --package-path Tools/FugueMutate \
+            --only-use-versions-from-resolved-file $testing_build_flags
+          passed=1
+          swift test --package-path Tools/FugueMutate --skip-build --disable-xctest > "$RUNNER_TEMP/one.txt" 2>&1 || passed=0
+          cat "$RUNNER_TEMP/one.txt" >> $log
+          grep -E '^. (Test|Suite).*(failed|recorded an issue)|^. Test run' "$RUNNER_TEMP/one.txt" || true
+          (( passed ))
+
       - name: Export failing seeds
-        if: ${{ !cancelled() && steps.tests.outcome == 'success' && needs.plan.outputs.tier == 'complete' }}
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && (needs.plan.outputs.tier == 'step' || needs.plan.outputs.tier == 'phase') }}
         env:
           FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           if [[ ! -s "$RUNNER_TEMP/failed-ids.txt" ]]; then
             print "No failing seeds to export."
             exit 0
@@ -542,23 +644,23 @@ jobs:
           fi
           for target in ${(ko)target_counts}; do
             mkdir -p "$RUNNER_TEMP/examples/Tests/$target"
-            out_file="$RUNNER_TEMP/examples/Tests/$target/CompleteTierExamples.swift"
+            out_file="$RUNNER_TEMP/examples/Tests/$target/TierExamples.swift"
             {
-              print "// Generated by CI complete tier for failing new seeds."
+              print "// Failing new seeds of CI's $TIER tier, base seed $BASE_SEED."
               print "import Testing"
               print ""
-              print "@Suite struct CompleteTierExamples {"
+              print "@Suite struct TierExamples {"
               print -rn -- "${target_bodies[$target]}"
               print "}"
             } >| "$out_file"
             count=${target_counts[$target]}
             if (( ${sealed_targets[(Ie)$target]} )); then
-              printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal Log "$out_file" "$RUNNER_TEMP/examples-upload/${target}-CompleteTierExamples.swift.sealed"
+              printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal Log "$out_file" "$RUNNER_TEMP/examples-upload/${target}-TierExamples.swift.sealed"
               msg="$target: $count failing seed example(s) sealed in the Example tests artifact."
             else
               mkdir -p "$RUNNER_TEMP/examples-upload/Tests/$target"
-              cp "$out_file" "$RUNNER_TEMP/examples-upload/Tests/$target/CompleteTierExamples.swift"
-              msg="$target: $count failing seed example(s) written to Tests/$target/CompleteTierExamples.swift in the Example tests artifact."
+              cp "$out_file" "$RUNNER_TEMP/examples-upload/Tests/$target/TierExamples.swift"
+              msg="$target: $count failing seed example(s) written to Tests/$target/TierExamples.swift in the Example tests artifact."
             fi
             print -r -- "$msg" | tee -a "$GITHUB_STEP_SUMMARY"
           done
@@ -566,52 +668,69 @@ jobs:
       - name: FugueCI report
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' }}
         env:
-          QUICK_TARGET_SECONDS: ${{ vars.QUICK_TARGET_SECONDS }}
+          PUSH_TARGET_SECONDS: ${{ vars.PUSH_TARGET_SECONDS }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
+          source Scripts/CI-Helpers.zsh
           seconds=0
-          for file in tests-seconds measurements-seconds; do
+          for file in tests-seconds corpus-seconds measurements-seconds; do
             if [[ -f $RUNNER_TEMP/$file ]]; then seconds=$(( seconds + $(<"$RUNNER_TEMP/$file") )); fi
           done
           case $TIER in
-            quick) target=${QUICK_TARGET_SECONDS:-600} ;;
+            push) target=${PUSH_TARGET_SECONDS:-600} ;;
             merge) target=3600 ;;
-            *) target=21600 ;;
+            step) target=10800 ;;
+            phase) target=18000 ;;
           esac
+          flags=(--tier $TIER --seconds $seconds --target-seconds $target)
+          if [[ -n $BASE_SEED ]]; then flags+=(--base-seed $BASE_SEED); fi
+          if [[ -n $MODE ]]; then flags+=(--mode $MODE); fi
           [[ -f $log ]] || : >| $log
-          $FUGUE_CI report --log $log --tier $TIER --seconds $seconds --target-seconds $target $sealed_flags | tee -a "$GITHUB_STEP_SUMMARY"
+          $FUGUE_CI report --log $log $flags $sealed_flags | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Gate
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        continue-on-error: ${{ needs.plan.outputs.mode == 'explore' }}
         run: |
-          source "$RUNNER_TEMP/helpers.zsh"
-          # At Phase acceptance, no failing test of any kind (including new-seed failures) may pass.
-          if [[ $ACCEPTANCE == true ]] && [[ -s "$RUNNER_TEMP/failed-ids.txt" ]]; then
-            failed_count=$(wc -l < "$RUNNER_TEMP/failed-ids.txt" | tr -d ' ')
-            print "Acceptance run: $failed_count test(s) did not pass."
+          source Scripts/CI-Helpers.zsh
+          failed_ids=(${(f)"$(<"$RUNNER_TEMP/failed-ids.txt")"})
+          # In a phase run no test of any kind may fail, one that only failed with new seeds included.
+          if [[ $TIER == phase ]] && (( ${#failed_ids} )); then
+            print "${#failed_ids} test(s) did not pass."
             exit 1
           fi
-          # A rule test that never passed does not hold back a merge, and one that stopped passing is caught
-          # by FugueCI rules. Any other test that does not pass does.
+          # A rule test that never passed does not hold back a push, a merge or another spec's step, and
+          # one that stopped passing is caught by FugueCI rules. In a step every test of the spec's own
+          # module must pass; another module's test only if it passed before. Elsewhere every test that
+          # is not a rule test must pass.
           rule_failures=()
           for line in ${(f)"$(<"$RUNNER_TEMP/rules-private.txt")"}; do
             if [[ $line == (#b)(*)\ (has\ never\ passed|no\ longer\ passes) ]]; then rule_failures+=($match[1]); fi
           done
+          passed_before=()
+          if [[ -f $RUNNER_TEMP/previous/passed-now.txt ]]; then
+            passed_before=(${(f)"$(<"$RUNNER_TEMP/previous/passed-now.txt")"})
+          fi
+          own_targets=()
+          for spec in ${=SPECS}; do own_targets+=(${spec}Tests); done
           sealed_targets=($(sealed_test_targets))
           bad=0
-          for id in ${(f)"$(<"$RUNNER_TEMP/failed-ids.txt")"}; do
+          for id in $failed_ids; do
             name=${${id##*/}%%\(*}
-            if (( ${rule_failures[(Ie)$name]} )); then continue; fi
-            bad=1
             target=${id%%.*}
+            if [[ $TIER == step ]]; then
+              if (( ! ${own_targets[(Ie)$target]} && ! ${passed_before[(Ie)$name]} )); then continue; fi
+            elif (( ${rule_failures[(Ie)$name]} )); then
+              continue
+            fi
+            bad=1
             if (( ${sealed_targets[(Ie)$target]} )); then
-              print "$target: a test that is not a rule test did not pass; the sealed log says which."
+              print "$target: a test did not pass; the sealed log says which."
             else
               print "Did not pass: $id"
             fi
           done
           if (( bad )); then exit 1; fi
-          print "Every test that did not pass is a rule test that FugueCI rules judged."
+          print "${#failed_ids} test(s) did not pass; none of them holds back this tier."
 
       # Every artifact is public. The log and both result lists are sealed, and no artifact is uploaded
       # unless Scripts/Public-Check.zsh finds nothing in them that names what the sealed core hides.
@@ -625,10 +744,10 @@ jobs:
             [[ -f $2 ]] || return 0
             printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal $1 $2 $3
           }
-          seal Log "$RUNNER_TEMP/Checks.log" "$RUNNER_TEMP/Checks-${{ matrix.runner }}.sealed"
+          seal Log "$RUNNER_TEMP/Checks.log" "$RUNNER_TEMP/Checks-${{ matrix.runner }}-${{ matrix.part }}.sealed"
           seal Results "$RUNNER_TEMP/passed-now.txt" "$RUNNER_TEMP/passed-now.sealed"
           seal Results "$RUNNER_TEMP/measurements.txt" "$RUNNER_TEMP/measurements.sealed"
-          uploads=("$RUNNER_TEMP/Checks-${{ matrix.runner }}.sealed" "$RUNNER_TEMP/examples-upload"
+          uploads=("$RUNNER_TEMP/Checks-${{ matrix.runner }}-${{ matrix.part }}.sealed" "$RUNNER_TEMP/examples-upload"
             "$RUNNER_TEMP/passed-now.sealed" "$RUNNER_TEMP/measurements.sealed")
           existing=()
           for upload in $uploads; do
@@ -639,27 +758,225 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && steps.artifacts.outcome == 'success' }}
         with:
-          name: Checks log ${{ matrix.runner }}
-          path: ${{ runner.temp }}/Checks-${{ matrix.runner }}.sealed
+          name: Checks log ${{ matrix.label }}
+          path: ${{ runner.temp }}/Checks-${{ matrix.runner }}-${{ matrix.part }}.sealed
           if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() && needs.plan.outputs.tier == 'complete' && steps.artifacts.outcome == 'success' }}
+        if: ${{ always() && (needs.plan.outputs.tier == 'step' || needs.plan.outputs.tier == 'phase') && steps.artifacts.outcome == 'success' }}
         with:
-          name: Example tests ${{ matrix.runner }}
+          name: Example tests ${{ matrix.label }}
           path: ${{ runner.temp }}/examples-upload
           if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ success() && github.ref == 'refs/heads/main' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.plan.outputs.tier != 'phase' }}
         with:
           name: Passed tests ${{ matrix.runner }}
           path: ${{ runner.temp }}/passed-now.sealed
           retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ success() && github.ref == 'refs/heads/main' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.plan.outputs.tier != 'phase' }}
         with:
           name: Measurements ${{ matrix.runner }}
           path: ${{ runner.temp }}/measurements.sealed
           if-no-files-found: ignore
           retention-days: 90
+
+  # Mutation testing (FugueCheckTiers rules 6 and 7): one small mistake at a time in a module, and the
+  # module's own tests must notice it. Its results name code, so they leave a job only sealed.
+  mutants:
+    name: Mutants (${{ matrix.label }})
+    needs: [plan, checks]
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && needs.plan.outputs.mutants != '[]' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.mutants) }}
+    defaults:
+      run:
+        shell: zsh -e -o pipefail {0}
+    env:
+      MODULE: ${{ matrix.module }}
+      RUNNER_KIND: ${{ matrix.runner }}
+      SHARE: ${{ matrix.part }}/${{ matrix.parts }}
+      MODE: ${{ needs.plan.outputs.mode }}
+      FUGUE_TIER: push
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open the sealed core
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: printf '%s\n' "$FUGUE_KEY" | zsh Scripts/Open-Core.zsh
+      - name: Build the mutation tool
+        run: |
+          source Scripts/CI-Helpers.zsh
+          quiet_build "FugueMutate build" swift build -c release --package-path Tools/FugueMutate
+          print "MUTATE=$(swift build -c release --package-path Tools/FugueMutate --show-bin-path)/FugueMutate" >> "$GITHUB_ENV"
+      # A gate runs every mutant again; other runs keep the results of code and tests that did not change.
+      - name: Earlier results
+        if: ${{ needs.plan.outputs.mode != 'gate' }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/earlier"
+          runs=(${(f)"$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status completed --limit 100 \
+            --json databaseId,event --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch") | .databaseId' || true)"})
+          for id in $runs; do
+            if [[ $id == $GITHUB_RUN_ID ]]; then continue; fi
+            gh run download $id --repo "$GITHUB_REPOSITORY" --pattern "Mutants $MODULE $RUNNER_KIND part *" \
+              --dir "$RUNNER_TEMP/earlier" > /dev/null 2>&1 || continue
+            for sealed in "$RUNNER_TEMP/earlier"/**/results.sealed(N); do
+              printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift open Results $sealed ${sealed:r}.jsonl
+            done
+            print "Unchanged mutants keep their earlier result."
+            exit 0
+          done
+          print "No earlier results to go on from."
+      - name: Mutants
+        run: |
+          source Scripts/CI-Helpers.zsh
+          start=$SECONDS
+          out=$RUNNER_TEMP/mutants
+          mkdir -p $out
+          # The tool's own output is numbers and errors without names; the sealed log keeps the rest.
+          mutate() { $MUTATE "$@" --root "$PWD" 2>> $log | tee -a $log }
+          flags=()
+          for flag in $testing_build_flags; do flags+=(--flag $flag); done
+          mutate plan --module $MODULE --out $out/plan.jsonl
+          mutate build --plan $out/plan.jsonl --out $out/built.jsonl $flags
+          mutate trace --module $MODULE --out $out/trace.jsonl
+          earlier=()
+          for file in "$RUNNER_TEMP/earlier"/**/results.jsonl(N); do earlier+=(--previous $file); done
+          minutes=$(( 300 - (SECONDS - start) / 60 ))
+          mutate run --plan $out/built.jsonl --trace $out/trace.jsonl --generation $RUNNER_KIND --share $SHARE \
+            --minutes $minutes --out $out/results.jsonl $earlier
+          print "Took $(( (SECONDS - start) / 60 )) minutes."
+      - name: Seal and check the artifacts
+        id: artifacts
+        if: ${{ always() }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          upload=$RUNNER_TEMP/upload
+          mkdir -p $upload
+          for pair in "Results $RUNNER_TEMP/mutants/results.jsonl results" "Log $RUNNER_TEMP/Checks.log Checks-mutants"; do
+            parts=(${=pair})
+            [[ -f $parts[2] ]] || continue
+            printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift seal $parts[1] $parts[2] $upload/$parts[3].sealed
+          done
+          zsh Scripts/Public-Check.zsh $upload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && steps.artifacts.outcome == 'success' }}
+        with:
+          name: Mutants ${{ matrix.label }}
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: ignore
+          retention-days: 90
+
+  mutation-report:
+    name: Mutation report
+    needs: [plan, mutants]
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && needs.plan.outputs.mutants != '[]' }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: zsh -e -o pipefail {0}
+    env:
+      MODULES: ${{ needs.plan.outputs.mutant_modules }}
+      MODE: ${{ needs.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open the sealed core
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: printf '%s\n' "$FUGUE_KEY" | zsh Scripts/Open-Core.zsh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Mutants *
+          path: ${{ runner.temp }}/shares
+      - name: Mutation report
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+        run: |
+          source Scripts/CI-Helpers.zsh
+          quiet_build "FugueCI build" swift build -c release --product FugueCI
+          failures=0
+          for module in ${=MODULES}; do
+            results=()
+            for sealed in "$RUNNER_TEMP/shares/Mutants $module "*/results.sealed(N); do
+              printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift open Results $sealed ${sealed:r}.jsonl
+              results+=(${sealed:r}.jsonl)
+            done
+            if (( ! ${#results} )); then
+              print "$module mutation testing: no results."
+              failures=1
+              continue
+            fi
+            flags=()
+            if [[ $MODE == gate ]]; then flags+=(--gate); fi
+            if (( ${$(sealed_specs)[(Ie)$module]} )); then flags+=(--sealed); fi
+            .build/release/FugueCI mutation-report --module $module --results $results \
+              --equivalent Tests/${module}Tests/Mutants/Equivalent.txt $flags | tee -a "$GITHUB_STEP_SUMMARY" || failures=1
+          done
+          (( ! failures ))
+
+  # The log is public the moment a job writes it, so this cannot take a name back; it turns the run
+  # red, which shows the leak before the next copy repeats it.
+  public-log:
+    name: Public log
+    needs: [plan, contracts, checks, mutants, mutation-report]
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: names
+        continue-on-error: true
+        with:
+          name: Names
+      - name: Public log
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          CHECKS: ${{ needs.checks.result }}
+        run: |
+          if [ ! -f names.enc ]; then
+            echo "No list of names to look for."
+            [ "$CHECKS" != success ]
+            exit
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -pass env:FUGUE_KEY -in names.enc -out names.txt
+          [ -s names.txt ] || { echo "The list of names is empty."; exit 1; }
+          found=0 read=0
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed" and .conclusion != "skipped") | "\(.id) \(.name)"' > jobs.txt
+          while read -r id name; do
+            # curl, because gh refuses to hand on the colour codes a log holds.
+            curl --fail --silent --show-error --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" -o job.log \
+              || { echo "Could not read the log of $name."; exit 1; }
+            read=$((read + 1))
+            lines=$(grep -nwF -f names.txt job.log | cut -d: -f1 | head -5 | tr '\n' ' ' || true)
+            if [ -n "$lines" ]; then
+              echo "The public log of $name names what the sealed core hides, first on lines $lines"
+              found=1
+            fi
+          done < jobs.txt
+          [ "$found" = 0 ] || exit 1
+          echo "No line of $read jobs names what the sealed core hides."

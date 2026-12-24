@@ -5,8 +5,9 @@ import Foundation
 enum RulesCommand {
     static func run(_ arguments: [String]) throws -> CommandResult {
         let options = try Arguments(
-            arguments, valued: ["--tests", "--fingerprints", "--passed-before", "--passed-now", "--sealed"],
-            flagged: ["--acceptance"])
+            arguments, valued: ["--tests", "--fingerprints", "--passed-before", "--passed-now", "--gate", "--sealed"])
+        let gates = options.all("--gate")
+        let gateSet = Set(gates)
         let sealed = Set(options.all("--sealed"))
         let files = try Files.list(under: URL(filePath: try options.one("--tests"), directoryHint: .isDirectory))
         let listed = parseFingerprints(try Files.text(of: URL(filePath: try options.one("--fingerprints"))))
@@ -34,10 +35,19 @@ enum RulesCommand {
         blocking = !lines.isEmpty
 
         var found: Set<String> = []
+        var knownSpecs: Set<String> = []
         for file in files where file.relativePath.hasSuffix(".swift") {
-            for name in RuleTestName.functionNames(in: try Files.text(of: file.url)) where RuleTestName(name) != nil {
-                found.insert(name)
+            for name in RuleTestName.functionNames(in: try Files.text(of: file.url)) {
+                if let rule = RuleTestName(name) {
+                    found.insert(name)
+                    knownSpecs.insert(rule.spec)
+                }
             }
+        }
+
+        for spec in gates where !knownSpecs.contains(spec) {
+            appendUnique("unknown spec \(spec)", to: &lines)
+            blocking = true
         }
 
         // A rule test that no longer exists left through a change to a rule file, which the fingerprints judge.
@@ -46,8 +56,12 @@ enum RulesCommand {
         blocking = blocking || !stopped.isEmpty
 
         let neverPassed = found.subtracting(passedNow).subtracting(passedBefore).sorted()
-        for name in neverPassed { appendUnique("\(label(test: name, sealed)) has never passed", to: &lines) }
-        blocking = blocking || (options.flags.contains("--acceptance") && !neverPassed.isEmpty)
+        for name in neverPassed {
+            appendUnique("\(label(test: name, sealed)) has never passed", to: &lines)
+            if let rule = RuleTestName(name), gateSet.contains(rule.spec) {
+                blocking = true
+            }
+        }
 
         return CommandResult(lines: lines, status: blocking ? 1 : 0)
     }

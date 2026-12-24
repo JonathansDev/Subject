@@ -14,10 +14,10 @@ public struct SeededGenerator: RandomNumberGenerator, Sendable {
 }
 
 public enum CheckTier: String, Sendable, CaseIterable {
-    case quick, merge, complete
+    case push, merge, step, phase
 
-    /// The tier the variable `FUGUE_TIER` names in `environment` (`quick`, `merge` or `complete`);
-    /// quick when the variable is absent.
+    /// The tier the variable `FUGUE_TIER` names in `environment`; push when the variable is absent. CI
+    /// refuses any other value before a test runs.
     public init(environment: [String: String]) { contractOnly() }
 
     /// The tier this process runs in: `CheckTier(environment: ProcessInfo.processInfo.environment)`.
@@ -25,9 +25,26 @@ public enum CheckTier: String, Sendable, CaseIterable {
     public static var current: CheckTier { contractOnly() }
 }
 
-/// The seeds a tier runs with. `quick` and `merge` are fixed lists and `merge` contains `quick`;
-/// every call for `complete` draws new ones.
-public func seeds(for tier: CheckTier) -> [UInt64] { contractOnly() }
+public enum SeedUse: Sendable, CaseIterable {
+    case property
+    /// A test that compares a module with a simple reference model at every step.
+    case reference
+}
+
+/// The seeds a test runs with.
+///
+/// `push` is 1 to 64 and `merge` 1 to 256, whatever the environment says. `step` has 512 for a property and
+/// 5,120 for a reference, `phase` 51,200 for both. Those follow from the base seed and from where the test
+/// stands: they are the first numbers of `SeededGenerator(seed: base ^ place)`, where `base` is the variable
+/// `FUGUE_BASE_SEED` (0 when absent) and `place` the 64-bit FNV-1a hash of the UTF-8 bytes of
+/// `<fileID>:<line>`. In `phase`, `FUGUE_SEED_RANGE` (`<first>-<last>`, counted from 0, both included) keeps
+/// only that part of the list, so several Macs can share it. A variable that is not in its form stops the
+/// program with a message, because a run with other seeds than it reports cannot be repeated.
+public func seeds(
+    for tier: CheckTier, use: SeedUse = .property,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    fileID: String = #fileID, line: Int = #line
+) -> [UInt64] { contractOnly() }
 
 /// Every size limit of the generators and of shrinking, in one place.
 public struct GeneratorLimits: Sendable, Equatable {

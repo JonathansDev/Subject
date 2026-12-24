@@ -41,15 +41,22 @@ let package = Package(
             path: "Benchmarks/FugueText",
             swiftSettings: settings
         ),
-        .testTarget(name: "FugueCheckTests", dependencies: ["FugueCheck"], swiftSettings: settings),
+        .testTarget(
+            name: "FugueCheckTests",
+            dependencies: ["FugueCheck"],
+            exclude: ["Mutants"],
+            swiftSettings: settings
+        ),
         .testTarget(
             name: "FugueCommandsTests",
             dependencies: ["FugueCommands", "FugueCheck"],
+            exclude: ["Mutants"],
             swiftSettings: settings
         ),
         .testTarget(
             name: "FugueTextTests",
             dependencies: ["FugueText", "FugueCommands", "FugueCheck"],
+            exclude: ["Mutants"],
             swiftSettings: settings
         ),
     ],

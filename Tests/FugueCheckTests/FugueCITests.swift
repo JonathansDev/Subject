@@ -9,6 +9,7 @@ import Testing
 
     private struct Run {
         let lines: [String]
+        let errorText: String
         let status: Int32
     }
 
@@ -35,13 +36,20 @@ import Testing
         process.executableURL = products.appending(path: "FugueCI")
         process.arguments = arguments
         let output = Pipe()
+        let errorPipe = Pipe()
         process.standardOutput = output
-        process.standardError = Pipe()
+        process.standardError = errorPipe
         try process.run()
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        let errorData = try errorPipe.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self)
-        return Run(lines: text.split(separator: "\n").map(String.init), status: process.terminationStatus)
+        let errorText = String(decoding: errorData, as: UTF8.self)
+        return Run(
+            lines: text.split(separator: "\n").map(String.init),
+            errorText: errorText,
+            status: process.terminationStatus
+        )
     }
 
     // MARK: Coverage
@@ -60,7 +68,7 @@ import Testing
             "Tests/SampleTests/A.swift": "@Test func sampleR1R2Works() {}\n",
             "ci.yml": "steps:\n  - name: \"Build step\"\n",
         ])
-        #expect(try coverage(root, "--acceptance").lines.isEmpty)
+        #expect(try coverage(root, "--gate", "Sample").lines.isEmpty)
         try Data("steps:\n  - name: Build\n".utf8).write(to: root.appending(path: "ci.yml"))
         #expect(try coverage(root).lines == ["Sample rule 4 has no proof"])
     }
@@ -70,7 +78,7 @@ import Testing
             "Rules.txt": "Sample: 1 | 1 = ci Build step\n",
             "ci.yml": "steps:\n  - name: 'Build step'\n",
         ])
-        let result = try coverage(root, "--acceptance")
+        let result = try coverage(root, "--gate", "Sample")
         #expect(result.lines.isEmpty)
         #expect(result.status == 0)
     }
@@ -90,7 +98,7 @@ import Testing
             "Tests/SampleTests/A.swift": "    @Test func sampleR3R4RoundTrip() throws {}\n",
             "ci.yml": "jobs: {}\n",
         ])
-        #expect(try coverage(root, "--acceptance").lines.isEmpty)
+        #expect(try coverage(root, "--gate", "Sample").lines.isEmpty)
     }
 
     @Test(arguments: [
@@ -138,6 +146,29 @@ import Testing
     @Test func coverageBenchmarkFolderMayBeMissing() throws {
         let root = try folder(["Rules.txt": "Sample: 1 | 1 = benchmark sampleR1Speed\n", "ci.yml": "jobs: {}\n"])
         #expect(try coverage(root).lines == ["Sample rule 1 has no proof"])
+    }
+
+    @Test func coverageGatesOnlyNamedSpecsDistinguishesTiersAndRejectsUnknownSpec() throws {
+        let root = try folder([
+            "Rules.txt": "FugueCheck: 1-2\nFugueCheckTiers: 1-2\n",
+            "Tests/FugueCheckTests/Rules/Tiers.swift": "@Test func fugueCheckTiersR1R2Works() {}\n",
+            "ci.yml": "jobs: {}\n",
+        ])
+
+        let gateTiers = try coverage(root, "--gate", "FugueCheckTiers")
+        #expect(gateTiers.lines == ["FugueCheck rule 1 has no proof", "FugueCheck rule 2 has no proof"])
+        #expect(gateTiers.status == 0)
+
+        let gateCheck = try coverage(root, "--gate", "FugueCheck")
+        #expect(gateCheck.lines == ["FugueCheck rule 1 has no proof", "FugueCheck rule 2 has no proof"])
+        #expect(gateCheck.status == 1)
+
+        let gateBoth = try coverage(root, "--gate", "FugueCheckTiers", "--gate", "FugueCheck")
+        #expect(gateBoth.status == 1)
+
+        let unknown = try coverage(root, "--gate", "MissingSpec")
+        #expect(unknown.lines.contains("unknown spec MissingSpec"))
+        #expect(unknown.status == 1)
     }
 
     // MARK: Translations and Tables
@@ -314,6 +345,33 @@ import Testing
         #expect(result.status == 1)
     }
 
+    @Test func rulesGatesOnlyNamedSpecsDistinguishesTiersAndRejectsUnknownSpec() throws {
+        let checkFile = "@Test func fugueCheckR1Passes() {}\n"
+        let tiersFile = "@Test func fugueCheckTiersR5Pending() {}\n"
+        let root = try folder([
+            "Tests/FugueCheckTests/Rules/Check.swift": checkFile,
+            "Tests/FugueCheckTests/Rules/Tiers.swift": tiersFile,
+        ])
+        let list =
+            "\(fingerprint(checkFile))  FugueCheckTests/Rules/Check.swift\n"
+            + "\(fingerprint(tiersFile))  FugueCheckTests/Rules/Tiers.swift\n"
+
+        // fugueCheckTiersR5Pending belongs to FugueCheckTiers, never to FugueCheck.
+        let gateCheck = try rulesRun(root, fingerprints: list, now: "fugueCheckR1Passes\n", "--gate", "FugueCheck")
+        #expect(gateCheck.lines == ["fugueCheckTiersR5Pending has never passed"])
+        #expect(gateCheck.status == 0)
+
+        let gateTiers = try rulesRun(
+            root, fingerprints: list, now: "fugueCheckR1Passes\n", "--gate", "FugueCheckTiers"
+        )
+        #expect(gateTiers.lines == ["fugueCheckTiersR5Pending has never passed"])
+        #expect(gateTiers.status == 1)
+
+        let unknown = try rulesRun(root, fingerprints: list, now: "fugueCheckR1Passes\n", "--gate", "UnknownSpec")
+        #expect(unknown.lines.contains("unknown spec UnknownSpec"))
+        #expect(unknown.status == 1)
+    }
+
     // MARK: Platform
 
     @Test func platformCodeForOneSystemVersionIsFoundWhateverItsForm() throws {
@@ -414,12 +472,192 @@ import Testing
     @Test func reportMissingLogIsAMistakeInTheCommandLine() throws {
         let root = try folder([:])
         let result = try run(
-            ["report", "--log", path(root, "none.txt"), "--tier", "quick", "--seconds", "1", "--target-seconds", "1"])
+            ["report", "--log", path(root, "none.txt"), "--tier", "push", "--seconds", "1", "--target-seconds", "1"])
         #expect(result.status == 2)
     }
 
     @Test func toolUnknownCommandStopsWithStatusTwo() throws {
         #expect(try run(["nothing"]).status == 2)
         #expect(try run([]).status == 2)
+    }
+
+    @Test func reportRedactsSealedMeasurementsWarningsAndValidatesOptions() throws {
+        let log = """
+            Sealed rule 11: edit 100k, input 100,000-line document, 99th percentile 0.12 ms \
+            (median of rounds 0.12, 0.12, 0.12, 0.12), 2000 runs per round, target 0.50 ms, passed
+            Sealed rule 11: edit 5 MB, input 5 MB single-line document, 99th percentile 0.25 ms \
+            (median of rounds 0.25, 0.25, 0.25, 0.25), 2000 runs per round, target 0.50 ms, passed
+            Warning: Sealed rule 11 (edit 5 MB) is 25% slower than previous (0.25 ms vs 0.20 ms)
+            Sealed rule 11: retain 100 snapshots, input 5 MB document, 20000000 bytes, target 15728640 bytes, failed
+            Sample rule 10: search, input 1,000 commands, 99th percentile 0.44 ms \
+            (median of rounds 0.45, 0.44, 0.44, 0.43), 2000 runs per round, target 0.50 ms, passed
+            Warning: Sample rule 10 (search) is 25% slower than previous (0.44 ms vs 0.35 ms)
+
+            """
+        let result = try report(log, "--base-seed", "99", "--mode", "explore", "--sealed", "Sealed")
+        #expect(result.status == 0)
+        #expect(
+            result.lines == [
+                "Tier merge, base seed 99, explore",
+                "Sealed rule 11: a measurement passed",
+                "Sealed rule 11: a measurement passed, slower than last time",
+                "Sealed rule 11: a measurement failed",
+                "Sample rule 10: search, input 1,000 commands, 99th percentile 0.44 ms "
+                    + "(median of rounds 0.45, 0.44, 0.44, 0.43), 2000 runs per round, target 0.50 ms, passed",
+                "Warning: Sample rule 10 (search) is 25% slower than previous (0.44 ms vs 0.35 ms)",
+                "Tier merge took 5 s",
+            ]
+        )
+
+        #expect(try report("", "--mode", "bad").status == 2)
+        #expect(try report("", "--base-seed", "not-a-number").status == 2)
+    }
+
+    // MARK: Mutation Report
+
+    private func mutantLine(
+        _ number: Int,
+        _ result: String,
+        generation: String = "macos-26",
+        path: String = "Sources/Sample/A.swift",
+        function: String = "Sample.add(_:)",
+        tests: [String] = [],
+        statement: String = "aaaaaaaaaaaa"
+    ) -> String {
+        let id = String(String(1_000_000_000_000 + number).dropFirst())
+        let names = tests.map { "\"\($0)\"" }.joined(separator: ",")
+        return """
+            {"number":\(number),"id":"\(id)","path":"\(path)","line":\(number * 10),"column":5,\
+            "function":"\(function)","kind":"logic","original":"&&","statement":"\(statement)","compiles":true,\
+            "generation":"\(generation)","result":"\(result)","tests":[\(names)],"seconds":1.5,"key":"k"}
+            """
+    }
+
+    @Test func mutationReportTreatsMutantOnOnlyOneGenerationAsNotRunOnTheOther() throws {
+        let gen26 = [
+            mutantLine(1, "caught", generation: "macos-26"),
+            mutantLine(2, "caught", generation: "macos-26"),
+            mutantLine(3, "survived", generation: "macos-26"),
+            mutantLine(4, "notCompiled", generation: "macos-26"),
+        ].joined(separator: "\n") + "\n"
+        let gen27 = mutantLine(1, "caught", generation: "macos-27") + "\n"
+
+        let root = try folder([
+            "gen26.jsonl": gen26,
+            "gen27.jsonl": gen27,
+            "Equivalent.txt": "",
+        ])
+
+        let base = [
+            "mutation-report", "--module", "Sample",
+            "--results", path(root, "gen26.jsonl"), path(root, "gen27.jsonl"),
+            "--equivalent", path(root, "Equivalent.txt"),
+        ]
+        let ordinary = try run(base)
+        #expect(ordinary.status == 0)
+        #expect(
+            ordinary.lines == [
+                "Sample mutation testing: placed 4, caught 1, equivalent 0, survived 1, "
+                    + "did not compile 0, not run 2; rules at survivors: none",
+                "Sources/Sample/A.swift:30:5: logic survived, mutant 000000000003",
+            ]
+        )
+
+        let gated = try run(base + ["--gate"])
+        #expect(gated.status == 1)
+    }
+
+    @Test func mutationReportHandlesEquivalentEntriesWithOddSpacing() throws {
+        let results = (1...6).map { mutantLine($0, "survived") }.joined(separator: "\n") + "\n"
+        let list = """
+               # comment with leading spaces
+               \t   
+            \t000000000001\t   speed   \taaaaaaaaaaaa   skips  a  cache  
+              000000000002    same    aaaaaaaaaaaa\treturns identical value
+            000000000003   unreachable   aaaaaaaaaaaa   guarded by earlier check
+            000000000004   redundant   aaaaaaaaaaaa   overwritten on next line
+            000000000005   unpromised   aaaaaaaaaaaa   debug text only
+            000000000006   speed   aaaaaaaaaaaa   \t   
+            """
+        let root = try folder(["results.jsonl": results, "Equivalent.txt": list])
+        let result = try run([
+            "mutation-report", "--module", "Sample",
+            "--results", path(root, "results.jsonl"),
+            "--equivalent", path(root, "Equivalent.txt"),
+        ])
+        #expect(result.status == 1)
+        #expect(
+            result.lines == [
+                "Sample mutation testing: placed 6, caught 0, equivalent 5, survived 1, "
+                    + "did not compile 0, not run 0; rules at survivors: none",
+                "Sources/Sample/A.swift:60:5: logic survived, mutant 000000000006",
+                "Equivalent.txt:8: not in its form",
+            ]
+        )
+    }
+
+    @Test func mutationReportPrintsZerosForZeroMutants() throws {
+        let root = try folder(["results.jsonl": "\n", "Equivalent.txt": "# empty\n"])
+        let base = [
+            "mutation-report", "--module", "Sample",
+            "--results", path(root, "results.jsonl"),
+            "--equivalent", path(root, "Equivalent.txt"),
+        ]
+        let expected = [
+            "Sample mutation testing: placed 0, caught 0, equivalent 0, survived 0, "
+                + "did not compile 0, not run 0; rules at survivors: none"
+        ]
+        let ordinary = try run(base)
+        #expect(ordinary.lines == expected)
+        #expect(ordinary.status == 0)
+
+        let gated = try run(base + ["--gate"])
+        #expect(gated.lines == expected)
+        #expect(gated.status == 0)
+    }
+
+    @Test func mutationReportRejectsUnreadableLineAndHidesDetailsWhenSealed() throws {
+        let secretPath = "Sources/SecretCore/InternalRope.swift"
+        let secretFunction = "InternalRope.secretJoin(_:)"
+        let secretTest = "SecretCoreTests.Rules/secretCoreR1Hidden()"
+        let secretStatement = "deadbeefcafe"
+        let badLine = #"{"id":"000000000002","path":"\#(secretPath)","function":"\#(secretFunction)","tests":["\#(secretTest)"],"statement":"\#(secretStatement)","result":"notAValidResult"}"#
+        let root = try folder([
+            "results.jsonl": mutantLine(1, "caught", path: secretPath, function: secretFunction, tests: [secretTest], statement: secretStatement) + "\n" + badLine + "\n",
+            "Equivalent.txt": "",
+        ])
+
+        let unsealed = try run([
+            "mutation-report", "--module", "SecretCore",
+            "--results", path(root, "results.jsonl"),
+            "--equivalent", path(root, "Equivalent.txt"),
+        ])
+        #expect(unsealed.status == 1)
+        #expect(unsealed.lines == ["results.jsonl:2: cannot read result"])
+
+        let sealed = try run([
+            "mutation-report", "--module", "SecretCore",
+            "--results", path(root, "results.jsonl"),
+            "--equivalent", path(root, "Equivalent.txt"),
+            "--sealed",
+        ])
+        #expect(sealed.status == 1)
+        #expect(sealed.lines == ["results:2: cannot read result"])
+        let combinedOutput = sealed.lines.joined(separator: "\n") + "\n" + sealed.errorText
+        for secret in [secretPath, secretFunction, secretTest, secretStatement, "results.jsonl"] {
+            #expect(!combinedOutput.contains(secret))
+        }
+
+        // Missing file error under --sealed must also hide the file path.
+        let missingPath = path(root, "SecretFolder/missing.jsonl")
+        let missing = try run([
+            "mutation-report", "--module", "SecretCore",
+            "--results", missingPath,
+            "--equivalent", path(root, "Equivalent.txt"),
+            "--sealed",
+        ])
+        #expect(missing.status == 2)
+        #expect(!missing.errorText.contains("SecretFolder"))
+        #expect(!missing.errorText.contains("missing.jsonl"))
     }
 }

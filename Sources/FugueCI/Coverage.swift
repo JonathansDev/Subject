@@ -94,12 +94,23 @@ struct RuleList {
 enum CoverageCommand {
     static func run(_ arguments: [String]) throws -> CommandResult {
         let options = try Arguments(
-            arguments, valued: ["--list", "--tests", "--benchmarks", "--ci"], flagged: ["--acceptance"])
+            arguments, valued: ["--list", "--tests", "--benchmarks", "--ci", "--gate"])
         let listURL = URL(filePath: try options.one("--list"))
         let list = RuleList(try Files.text(of: listURL))
         guard list.badLines.isEmpty else {
             return CommandResult(
                 lines: list.badLines.map { "\(listURL.lastPathComponent):\($0): not only names and numbers" }, status: 1)
+        }
+
+        let gates = options.all("--gate")
+        let gateSet = Set(gates)
+        let knownSpecs = Set(list.entries.map(\.spec))
+        var lines: [String] = []
+        var hasUnknownGate = false
+        for spec in gates where !knownSpecs.contains(spec) {
+            let finding = "unknown spec \(spec)"
+            if !lines.contains(finding) { lines.append(finding) }
+            hasUnknownGate = true
         }
 
         let provenByTests = try provenRules(in: URL(filePath: try options.one("--tests"), directoryHint: .isDirectory))
@@ -108,7 +119,7 @@ enum CoverageCommand {
         ).filter { $0.relativePath.hasSuffix(".swift") }.map { try Files.text(of: $0.url) }
         let steps = stepNames(in: try Files.text(of: URL(filePath: try options.one("--ci"))))
 
-        var lines: [String] = []
+        var gatedGap = false
         for entry in list.entries {
             for rule in entry.rules {
                 let proven: Bool
@@ -121,10 +132,13 @@ enum CoverageCommand {
                     case nil: proven = false
                     }
                 }
-                if !proven { lines.append("\(entry.spec) rule \(rule) has no proof") }
+                if !proven {
+                    lines.append("\(entry.spec) rule \(rule) has no proof")
+                    if gateSet.contains(entry.spec) { gatedGap = true }
+                }
             }
         }
-        return CommandResult(lines: lines, status: lines.isEmpty || !options.flags.contains("--acceptance") ? 0 : 1)
+        return CommandResult(lines: lines, status: (hasUnknownGate || gatedGap) ? 1 : 0)
     }
 
     /// The rule numbers each spec's tests carry in their names.
