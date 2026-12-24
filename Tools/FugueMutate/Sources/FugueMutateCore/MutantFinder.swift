@@ -538,7 +538,6 @@ private final class FinderVisitor: SyntaxVisitor {
     override func visit(_ node: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
     override func visit(_ node: WildcardPatternSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
     override func visit(_ node: IsTypePatternSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
-    override func visit(_ node: OptionalPatternSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         if Self.isExcludedCall(node) {

@@ -10,6 +10,11 @@ public struct BuildSummary: Sendable, Equatable {
 public struct CompilerDiagnostic: Sendable, Equatable {
     public let relativePath: String?
     public let line: Int
+
+    public init(relativePath: String?, line: Int) {
+        self.relativePath = relativePath
+        self.line = line
+    }
 }
 
 /// Applies all mutants behind switches, strips `treatAllWarnings` from `Package.swift`,
