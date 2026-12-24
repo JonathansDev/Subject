@@ -115,6 +115,13 @@ import Testing
         #expect(!Parser.parse(source: cleaned).hasError)
     }
 
+    /// Whether `content` holds the switch of mutant `number`, and not only that of one whose number begins with it.
+    private static func holdsSwitch(ofSkipped number: Int, in content: String) -> Bool {
+        content.ranges(of: "__fugueMutant != \(number)").contains { range in
+            range.upperBound == content.endIndex || !content[range.upperBound].isNumber
+        }
+    }
+
     private final class FakeBuildRunner: ProcessRunning, Sendable {
         let root: URL
         let watchedPath: String
@@ -457,15 +464,15 @@ import Testing
 
         let twoRunner = FakeBuildRunner(root: twoRoot, watchedPath: twoPath) { content in
             var errors = ""
-            if content.contains("__fugueMutant != 1")
-                || content.contains("__fugueMutant != 2")
-                || content.contains("__fugueMutant != 3")
+            if Self.holdsSwitch(ofSkipped: 1, in: content)
+                || Self.holdsSwitch(ofSkipped: 2, in: content)
+                || Self.holdsSwitch(ofSkipped: 3, in: content)
             {
                 errors += "\(twoRootPath)/\(twoPath):14:5: error: uninitialized stored properties\n"
             }
-            if content.contains("__fugueMutant != 6")
-                || content.contains("__fugueMutant != 7")
-                || content.contains("__fugueMutant != 8")
+            if Self.holdsSwitch(ofSkipped: 6, in: content)
+                || Self.holdsSwitch(ofSkipped: 7, in: content)
+                || Self.holdsSwitch(ofSkipped: 8, in: content)
             {
                 errors += "\(twoRootPath)/\(twoPath):22:5: error: uninitialized stored properties\n"
             }
