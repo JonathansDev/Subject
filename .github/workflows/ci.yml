@@ -964,8 +964,9 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -pass env:FUGUE_KEY -in names.enc -out names.txt
           [ -s names.txt ] || { echo "The list of names is empty."; exit 1; }
           found=0 read=0
+          # A job without steps never got a machine, so it has no log to read.
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '.jobs[] | select(.status == "completed" and .conclusion != "skipped") | "\(.id) \(.name)"' > jobs.txt
+            --jq '.jobs[] | select(.status == "completed" and (.steps | length) > 0) | "\(.id) \(.name)"' > jobs.txt
           while read -r id name; do
             # curl, because gh refuses to hand on the colour codes a log holds.
             curl --fail --silent --show-error --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" \

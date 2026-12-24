@@ -275,4 +275,67 @@ private func searchConcurrently(index: CommandIndex, queries: [String]) async ->
             }
         }
     }
+
+    /// Where `query` puts a title in the list, best first, read character by character with nothing skipped.
+    private func plainRank(of query: String, in title: String) -> Int? {
+        let title = Array(title.lowercased())
+        let query = Array(query.lowercased())
+        let initials = title.split(separator: " ").compactMap(\.first)
+        if title == query { return 0 }
+        if title.starts(with: query) { return 1 }
+        if initials.starts(with: query) { return initials.count == query.count ? 2 : 3 }
+        if title.indices.contains(where: { title[$0...].starts(with: query) }) { return 4 }
+        var rest = query[...]
+        for character in title where character == rest.first { rest.removeFirst() }
+        return rest.isEmpty ? 5 : nil
+    }
+
+    @Test func everyKindOfTitleRanksAsReadCharacterByCharacter() throws {
+        let englishWords = ["Open", "Line", "Last", "Mark", "Café", "e\u{0301}tude", "Go"]
+        // ASCII, common Chinese and every other character take different ways through the index.
+        let chineseWords = ["刪除", "整行", "豈", "𠮷檔", "open", "Ω"]
+        let levels: [MatchLevel] = [.exact, .prefix, .acronym, .acronym, .substring, .subsequence]
+        let queries = [
+            "o", "l", "li", "ol", "lm", "open", "open line", "nk", "oe", "é", "café", "e", "刪", "刪除", "除整", "刪行",
+            "豈", "\u{F900}", "𠮷", "ω", "整 o", "zz", " ",
+        ]
+        var generator = SeededGenerator(seed: 77)
+        var titles: [String: (english: String, localized: String)] = [:]
+
+        for index in 0..<200 {
+            let english = (0..<Int.random(in: 1...3, using: &generator))
+                .map { _ in englishWords[Int.random(in: 0..<englishWords.count, using: &generator)] }
+                .joined(separator: " ")
+            let chinese = (0..<Int.random(in: 1...3, using: &generator))
+                .map { _ in chineseWords[Int.random(in: 0..<chineseWords.count, using: &generator)] }
+                .joined(separator: index.isMultiple(of: 2) ? "" : " ")
+            let isTranslated = !index.isMultiple(of: 5)
+            try register("c\(index)", english: english, translations: isTranslated ? ["zh-Hant": chinese] : [:])
+            titles["Sample.c\(index)"] = (english: english, localized: isTranslated ? chinese : english)
+            if index.isMultiple(of: 7) { context.unavailable.insert("Sample.c\(index)") }
+        }
+
+        let all = search("", language: "zh-Hant")
+        #expect(all.count == 200)
+        for query in queries {
+            var ranked: [(rank: Int, match: CommandMatch)] = []
+            for command in all {
+                let title = try #require(titles[command.name])
+                let ranks = [title.english, title.localized].compactMap { plainRank(of: query, in: $0) }
+                guard let best = ranks.min() else { continue }
+                let match = CommandMatch(
+                    name: command.name,
+                    title: command.title,
+                    level: levels[best],
+                    unavailableReason: command.unavailableReason
+                )
+                ranked.append((rank: command.unavailableReason == nil ? best : best + 6, match: match))
+            }
+            var expected: [CommandMatch] = []
+            for rank in 0..<12 {
+                for entry in ranked where entry.rank == rank { expected.append(entry.match) }
+            }
+            #expect(search(query, language: "zh-Hant") == expected, "query '\(query)'")
+        }
+    }
 }
