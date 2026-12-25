@@ -7,8 +7,6 @@ public struct CommandIndex: Sendable {
         let displayTitle: String
         let unavailableReason: String?
         let recentRank: Int?
-        fileprivate let englishForm: SearchForm
-        fileprivate let localizedForm: SearchForm?
 
         init(
             name: String,
@@ -17,22 +15,24 @@ public struct CommandIndex: Sendable {
             unavailableReason: String?,
             recentRank: Int?
         ) {
-            let englishLower = englishTitle.lowercased()
             self.name = name
             self.englishTitle = englishTitle
-            self.englishLowercased = englishLower
+            self.englishLowercased = englishTitle.lowercased()
             self.displayTitle = displayTitle
             self.unavailableReason = unavailableReason
             self.recentRank = recentRank
-            self.englishForm = SearchForm(lowercased: englishLower)
-            self.localizedForm = displayTitle == englishTitle ? nil : SearchForm(lowercased: displayTitle.lowercased())
         }
     }
 
-    private let entries: [Entry]
+    /// Every command as an empty query lists it, those that can run first. The two title tables have a row
+    /// for each, in the same order.
+    private let commands: [CommandMatch]
+    private let availableCount: Int
+    private let englishTitles: TitleTable
+    private let localizedTitles: TitleTable
 
     init(entries: [Entry]) {
-        self.entries = entries.sorted { lhs, rhs in
+        let sorted = entries.sorted { lhs, rhs in
             let lhsUnavailable = lhs.unavailableReason != nil
             let rhsUnavailable = rhs.unavailableReason != nil
             if lhsUnavailable != rhsUnavailable {
@@ -56,115 +56,69 @@ public struct CommandIndex: Sendable {
             }
             return lhs.name < rhs.name
         }
+        self.commands = sorted.map {
+            CommandMatch(name: $0.name, title: $0.displayTitle, level: nil, unavailableReason: $0.unavailableReason)
+        }
+        self.availableCount = sorted.count(where: { $0.unavailableReason == nil })
+        self.englishTitles = TitleTable(lowercased: sorted.map(\.englishLowercased))
+        self.localizedTitles = TitleTable(
+            lowercased: sorted.map { $0.displayTitle == $0.englishTitle ? nil : $0.displayTitle.lowercased() }
+        )
     }
 
     public func search(_ query: String) -> [CommandMatch] {
         if query.isEmpty {
-            return entries.map {
-                CommandMatch(
-                    name: $0.name,
-                    title: $0.displayTitle,
-                    level: nil,
-                    unavailableReason: $0.unavailableReason
-                )
-            }
+            return commands
         }
 
+        // The rows and hits below are plain numbers. Only the matches that go out copy a command's texts,
+        // each once, because counting the references to those texts costs more than comparing titles.
         let prepared = PreparedQuery(query)
-        var buckets: [[CommandMatch]] = Array(repeating: [], count: 12)
-        var total = 0
-
-        for entry in entries {
-            let englishRank = entry.englishForm.match(prepared)
-            let localizedRank = entry.localizedForm?.match(prepared)
-            let best: MatchRank?
-            switch (englishRank, localizedRank) {
-            case (let left?, let right?):
-                best = left < right ? left : right
-            case (let left?, nil):
-                best = left
-            case (nil, let right?):
-                best = right
+        let bucketCount = MatchRank.bucketCount * 2
+        var hits: [(place: Int, bucket: Int, level: MatchLevel)] = []
+        hits.reserveCapacity(commands.count)
+        var bucketStarts = [Int](repeating: 0, count: bucketCount + 1)
+        for place in commands.indices {
+            let rank: MatchRank
+            switch (englishTitles.match(row: place, prepared), localizedTitles.match(row: place, prepared)) {
+            case (let english?, let localized?):
+                rank = min(english, localized)
+            case (let english?, nil):
+                rank = english
+            case (nil, let localized?):
+                rank = localized
             case (nil, nil):
-                best = nil
+                continue
             }
-            guard let rank = best else { continue }
-            let bucketIndex = (entry.unavailableReason == nil ? 0 : 6) + rank.bucketIndex
-            buckets[bucketIndex].append(
-                CommandMatch(
-                    name: entry.name,
-                    title: entry.displayTitle,
-                    level: rank.level,
-                    unavailableReason: entry.unavailableReason
-                )
+            let bucket = (place < availableCount ? 0 : MatchRank.bucketCount) + rank.bucketIndex
+            hits.append((place: place, bucket: bucket, level: rank.level))
+            bucketStarts[bucket + 1] += 1
+        }
+
+        for bucket in 1...bucketCount {
+            bucketStarts[bucket] += bucketStarts[bucket - 1]
+        }
+        var order = [Int](repeating: 0, count: hits.count)
+        for (index, hit) in hits.enumerated() {
+            order[bucketStarts[hit.bucket]] = index
+            bucketStarts[hit.bucket] += 1
+        }
+        return order.map { index in
+            let hit = hits[index]
+            let command = commands[hit.place]
+            return CommandMatch(
+                name: command.name,
+                title: command.title,
+                level: hit.level,
+                unavailableReason: command.unavailableReason
             )
-            total += 1
         }
-
-        var results: [CommandMatch] = []
-        results.reserveCapacity(total)
-        for bucket in buckets {
-            results.append(contentsOf: bucket)
-        }
-        return results
-    }
-}
-
-private struct ASCIIMask: Sendable {
-    let low: UInt64
-    let high: UInt64
-
-    init(bytes: [UInt8]) {
-        var low: UInt64 = 0
-        var high: UInt64 = 0
-        for byte in bytes {
-            if byte < 64 {
-                low |= 1 &<< UInt64(byte)
-            } else if byte < 128 {
-                high |= 1 &<< UInt64(byte - 64)
-            }
-        }
-        self.low = low
-        self.high = high
-    }
-
-    func containsAll(of other: ASCIIMask) -> Bool {
-        (low & other.low) == other.low && (high & other.high) == other.high
-    }
-}
-
-private struct ScalarSummary: Sendable {
-    let lowMask: UInt64
-    let highMask: UInt64
-    let minScalar: UInt32
-    let maxScalar: UInt32
-
-    init(scalars: [UInt32]) {
-        var low: UInt64 = 0
-        var high: UInt64 = 0
-        var minimum = UInt32.max
-        var maximum: UInt32 = 0
-        for scalar in scalars {
-            low |= 1 &<< UInt64(scalar & 63)
-            high |= 1 &<< UInt64((scalar &>> 6) & 63)
-            if scalar < minimum { minimum = scalar }
-            if scalar > maximum { maximum = scalar }
-        }
-        self.lowMask = low
-        self.highMask = high
-        self.minScalar = minimum
-        self.maxScalar = maximum
-    }
-
-    func mayContainAll(of other: ScalarSummary) -> Bool {
-        other.minScalar >= minScalar
-            && other.maxScalar <= maxScalar
-            && (lowMask & other.lowMask) == other.lowMask
-            && (highMask & other.highMask) == other.highMask
     }
 }
 
 private struct MatchRank: Comparable, Sendable {
+    static let bucketCount = 6
+
     let level: MatchLevel
     let isFullAcronym: Bool
 
@@ -183,6 +137,42 @@ private struct MatchRank: Comparable, Sendable {
     }
 }
 
+/// Which scalars a text may hold, to pass over most titles without reading them. Exact for ASCII.
+private struct ScalarSummary: Sendable {
+    private let lowMask: UInt64
+    private let highMask: UInt64
+    private let minScalar: UInt32
+    private let maxScalar: UInt32
+
+    init(_ scalars: [UInt32]) {
+        var low: UInt64 = 0
+        var high: UInt64 = 0
+        var minimum = UInt32.max
+        var maximum: UInt32 = 0
+        for scalar in scalars {
+            let bit = UInt64(scalar & 63)
+            if scalar & 64 == 0 {
+                low |= 1 &<< bit
+            } else {
+                high |= 1 &<< bit
+            }
+            minimum = min(minimum, scalar)
+            maximum = max(maximum, scalar)
+        }
+        self.lowMask = low
+        self.highMask = high
+        self.minScalar = minimum
+        self.maxScalar = maximum
+    }
+
+    func mayContainAll(of other: ScalarSummary) -> Bool {
+        other.minScalar >= minScalar
+            && other.maxScalar <= maxScalar
+            && (lowMask & other.lowMask) == other.lowMask
+            && (highMask & other.highMask) == other.highMask
+    }
+}
+
 /// True for scalars that always form a standalone grapheme with no canonical decompositions
 /// (ASCII excluding CR, plus CJK Unified Ideographs and Extension A).
 private func isSimpleScalar(_ value: UInt32) -> Bool {
@@ -193,7 +183,7 @@ private func isSimpleScalar(_ value: UInt32) -> Bool {
 
 private func extractSimpleScalars(from lowercased: String) -> [UInt32]? {
     var scalars: [UInt32] = []
-    scalars.reserveCapacity(lowercased.unicodeScalars.count)
+    scalars.reserveCapacity(lowercased.utf8.count)
     for scalar in lowercased.unicodeScalars {
         let value = scalar.value
         guard isSimpleScalar(value) else { return nil }
@@ -202,211 +192,182 @@ private func extractSimpleScalars(from lowercased: String) -> [UInt32]? {
     return scalars
 }
 
+private func makeCharacters(of simpleScalars: ArraySlice<UInt32>) -> [Character] {
+    simpleScalars.compactMap(Unicode.Scalar.init).map(Character.init)
+}
+
 private struct PreparedQuery {
-    let asciiBytes: [UInt8]?
-    let asciiMask: ASCIIMask?
-    let simpleScalars: [UInt32]?
-    let scalarSummary: ScalarSummary?
+    /// Nil when a character of the query needs more than comparing single scalars.
+    let simple: (scalars: [UInt32], summary: ScalarSummary)?
     let characters: [Character]
 
     init(_ raw: String) {
         let lowercased = raw.lowercased()
-        let bytes = Array(lowercased.utf8)
-        if bytes.allSatisfy({ $0 < 128 && $0 != 13 }) {
-            let scalars = bytes.map(UInt32.init)
-            self.asciiBytes = bytes
-            self.asciiMask = ASCIIMask(bytes: bytes)
-            self.simpleScalars = scalars
-            self.scalarSummary = ScalarSummary(scalars: scalars)
-            self.characters = bytes.map { Character(Unicode.Scalar($0)) }
-        } else if let scalars = extractSimpleScalars(from: lowercased) {
-            self.asciiBytes = nil
-            self.asciiMask = nil
-            self.simpleScalars = scalars
-            self.scalarSummary = ScalarSummary(scalars: scalars)
-            self.characters = scalars.compactMap(Unicode.Scalar.init).map(Character.init)
-        } else {
-            self.asciiBytes = nil
-            self.asciiMask = nil
-            self.simpleScalars = nil
-            self.scalarSummary = nil
-            self.characters = Array(lowercased)
-        }
+        self.simple = extractSimpleScalars(from: lowercased).map { (scalars: $0, summary: ScalarSummary($0)) }
+        self.characters = Array(lowercased)
     }
 }
 
-private enum SearchForm: Sendable {
-    case ascii(ASCIIForm)
-    case scalar(ScalarForm)
-    case unicode(UnicodeForm)
-
-    init(lowercased: String) {
-        if let ascii = ASCIIForm(lowercased: lowercased) {
-            self = .ascii(ascii)
-        } else if let scalar = ScalarForm(lowercased: lowercased) {
-            self = .scalar(scalar)
-        } else {
-            self = .unicode(UnicodeForm(lowercased: lowercased))
-        }
+/// One title of every command, prepared for searching. All titles made of simple scalars stand in one
+/// array, so going through the rows touches no object of its own for each title.
+private struct TitleTable: Sendable {
+    private enum Kind {
+        /// No title of its own: the localized one is the English one.
+        case absent
+        /// Simple scalars, all of them ASCII or not.
+        case simple(isASCII: Bool)
+        /// The place in `characterTitles`.
+        case characters(Int)
     }
 
-    func match(_ query: PreparedQuery) -> MatchRank? {
-        switch self {
-        case .ascii(let form):
-            guard let queryBytes = query.asciiBytes, let queryMask = query.asciiMask else { return nil }
-            return form.match(queryBytes, mask: queryMask)
-        case .scalar(let form):
-            if let queryScalars = query.simpleScalars, let querySummary = query.scalarSummary {
-                return form.match(queryScalars, summary: querySummary)
+    private struct Row {
+        let kind: Kind
+        let summary: ScalarSummary
+        let title: Range<Int>
+        let initials: Range<Int>
+    }
+
+    private var rows: [Row] = []
+    /// Each simple title, followed by the first letters of its words.
+    private var scalars: [UInt32] = []
+    private var characterTitles: [CharacterTitle] = []
+
+    init(lowercased titles: [String?]) {
+        rows.reserveCapacity(titles.count)
+        for title in titles {
+            guard let title else {
+                rows.append(Row(kind: .absent, summary: ScalarSummary([]), title: 0..<0, initials: 0..<0))
+                continue
             }
-            return form.matchCharacters(query.characters)
-        case .unicode(let form):
-            return form.match(query.characters)
-        }
-    }
-}
-
-private struct ASCIIForm: Sendable {
-    private let bytes: [UInt8]
-    private let initials: [UInt8]
-    private let mask: ASCIIMask
-
-    init?(lowercased: String) {
-        let bytes = Array(lowercased.utf8)
-        guard bytes.allSatisfy({ $0 < 128 && $0 != 13 }) else { return nil }
-        var initials: [UInt8] = []
-        var previousWasSpace = true
-        for byte in bytes {
-            if byte == 0x20 {
-                previousWasSpace = true
-            } else if previousWasSpace {
-                initials.append(byte)
-                previousWasSpace = false
+            guard let simple = extractSimpleScalars(from: title) else {
+                rows.append(
+                    Row(
+                        kind: .characters(characterTitles.count),
+                        summary: ScalarSummary([]),
+                        title: 0..<0,
+                        initials: 0..<0
+                    )
+                )
+                characterTitles.append(CharacterTitle(Array(title)))
+                continue
             }
+            let titleStart = scalars.count
+            scalars.append(contentsOf: simple)
+            let titleEnd = scalars.count
+            scalars.append(contentsOf: wordInitials(of: simple, space: 0x20))
+            rows.append(
+                Row(
+                    kind: .simple(isASCII: simple.allSatisfy { $0 < 0x80 }),
+                    summary: ScalarSummary(simple),
+                    title: titleStart..<titleEnd,
+                    initials: titleEnd..<scalars.count
+                )
+            )
         }
-        self.bytes = bytes
-        self.initials = initials
-        self.mask = ASCIIMask(bytes: bytes)
     }
 
-    func match(_ query: [UInt8], mask queryMask: ASCIIMask) -> MatchRank? {
-        guard mask.containsAll(of: queryMask) else { return nil }
-        return matchSequence(bytes, initials: initials, against: query)
-    }
-}
-
-private struct ScalarForm: Sendable {
-    private let scalars: [UInt32]
-    private let initials: [UInt32]
-    private let summary: ScalarSummary
-
-    init?(lowercased: String) {
-        guard let scalars = extractSimpleScalars(from: lowercased) else { return nil }
-        var initials: [UInt32] = []
-        var previousWasSpace = true
-        for scalar in scalars {
-            if scalar == 0x20 {
-                previousWasSpace = true
-            } else if previousWasSpace {
-                initials.append(scalar)
-                previousWasSpace = false
+    func match(row place: Int, _ query: PreparedQuery) -> MatchRank? {
+        let row = rows[place]
+        switch row.kind {
+        case .absent:
+            return nil
+        case .simple(let isASCII):
+            if let simple = query.simple {
+                guard row.summary.mayContainAll(of: simple.summary) else { return nil }
+                return matchSequence(scalars, title: row.title, initials: row.initials, against: simple.scalars)
             }
+            guard !isASCII else { return nil }
+            return CharacterTitle(makeCharacters(of: scalars[row.title])).match(query.characters)
+        case .characters(let index):
+            return characterTitles[index].match(query.characters)
         }
-        self.scalars = scalars
-        self.initials = initials
-        self.summary = ScalarSummary(scalars: scalars)
-    }
-
-    func match(_ query: [UInt32], summary querySummary: ScalarSummary) -> MatchRank? {
-        guard summary.mayContainAll(of: querySummary) else { return nil }
-        return matchSequence(scalars, initials: initials, against: query)
-    }
-
-    func matchCharacters(_ query: [Character]) -> MatchRank? {
-        let characters = scalars.compactMap(Unicode.Scalar.init).map(Character.init)
-        let initialCharacters = initials.compactMap(Unicode.Scalar.init).map(Character.init)
-        return matchSequence(characters, initials: initialCharacters, against: query)
     }
 }
 
-private struct UnicodeForm: Sendable {
+/// A title with a character that needs more than comparing single scalars.
+private struct CharacterTitle: Sendable {
+    /// The title, followed by the first letters of its words.
     private let characters: [Character]
-    private let initials: [Character]
+    private let titleCount: Int
 
-    init(lowercased: String) {
-        let characters = Array(lowercased)
-        var initials: [Character] = []
-        var previousWasSpace = true
-        for character in characters {
-            if character == " " {
-                previousWasSpace = true
-            } else if previousWasSpace {
-                initials.append(character)
-                previousWasSpace = false
-            }
-        }
-        self.characters = characters
-        self.initials = initials
+    init(_ title: [Character]) {
+        self.characters = title + wordInitials(of: title, space: " ")
+        self.titleCount = title.count
     }
 
     func match(_ query: [Character]) -> MatchRank? {
-        matchSequence(characters, initials: initials, against: query)
+        matchSequence(
+            characters,
+            title: 0..<titleCount,
+            initials: titleCount..<characters.count,
+            against: query
+        )
     }
 }
 
+private func wordInitials<Element: Equatable>(of title: [Element], space: Element) -> [Element] {
+    var initials: [Element] = []
+    var previousWasSpace = true
+    for element in title {
+        if element == space {
+            previousWasSpace = true
+        } else if previousWasSpace {
+            initials.append(element)
+            previousWasSpace = false
+        }
+    }
+    return initials
+}
+
+/// Ranks the title at `title` in `elements`, whose words begin with the letters at `initials`.
 private func matchSequence<Element: Equatable>(
     _ elements: [Element],
-    initials: [Element],
+    title: Range<Int>,
+    initials: Range<Int>,
     against query: [Element]
 ) -> MatchRank? {
-    if elements == query {
-        return MatchRank(level: .exact, isFullAcronym: false)
+    if begins(elements, in: title, with: query) {
+        return MatchRank(level: title.count == query.count ? .exact : .prefix, isFullAcronym: false)
     }
-    if elements.count >= query.count, elements.starts(with: query) {
-        return MatchRank(level: .prefix, isFullAcronym: false)
-    }
-    if initials.count >= query.count, initials.starts(with: query) {
+    if begins(elements, in: initials, with: query) {
         return MatchRank(level: .acronym, isFullAcronym: initials.count == query.count)
     }
-    if containsSubarray(elements, query) {
+    if contains(elements, in: title, query) {
         return MatchRank(level: .substring, isFullAcronym: false)
     }
-    if isSubsequence(query, of: elements) {
+    if isSubsequence(query, of: elements, in: title) {
         return MatchRank(level: .subsequence, isFullAcronym: false)
     }
     return nil
 }
 
-private func containsSubarray<Element: Equatable>(_ haystack: [Element], _ needle: [Element]) -> Bool {
-    let needleCount = needle.count
-    if needleCount == 0 { return true }
-    let haystackCount = haystack.count
-    guard needleCount <= haystackCount else { return false }
-    let first = needle[0]
-    let lastStart = haystackCount - needleCount
-    var start = 0
-    while start <= lastStart {
-        if haystack[start] == first {
-            var offset = 1
-            while offset < needleCount && haystack[start + offset] == needle[offset] {
-                offset += 1
-            }
-            if offset == needleCount { return true }
+private func begins<Element: Equatable>(_ elements: [Element], in range: Range<Int>, with query: [Element]) -> Bool {
+    guard query.count <= range.count else { return false }
+    for offset in query.indices where elements[range.lowerBound + offset] != query[offset] {
+        return false
+    }
+    return true
+}
+
+private func contains<Element: Equatable>(_ elements: [Element], in range: Range<Int>, _ query: [Element]) -> Bool {
+    guard let first = query.first else { return true }
+    guard query.count <= range.count else { return false }
+    for start in range.lowerBound...(range.upperBound - query.count) where elements[start] == first {
+        if begins(elements, in: start..<range.upperBound, with: query) {
+            return true
         }
-        start += 1
     }
     return false
 }
 
-private func isSubsequence<Element: Equatable>(_ needle: [Element], of haystack: [Element]) -> Bool {
-    let needleCount = needle.count
-    if needleCount == 0 { return true }
-    var needleIndex = 0
-    for element in haystack {
-        if element == needle[needleIndex] {
-            needleIndex += 1
-            if needleIndex == needleCount { return true }
-        }
+private func isSubsequence<Element: Equatable>(
+    _ query: [Element],
+    of elements: [Element],
+    in range: Range<Int>
+) -> Bool {
+    var found = 0
+    for place in range where found < query.count && elements[place] == query[found] {
+        found += 1
     }
-    return false
+    return found == query.count
 }

@@ -12,6 +12,12 @@ private struct CustomLocalizedFailure: LocalizedError {
     var errorDescription: String? { "Disk image could not be read" }
 }
 
+private struct UndescribedFailure: Error {}
+
+private struct BlankLocalizedFailure: LocalizedError {
+    var errorDescription: String? { "   \n  " }
+}
+
 @MainActor
 @Suite struct ExecutionDetailTests {
     private let registry = CommandRegistry()
@@ -189,6 +195,24 @@ private struct CustomLocalizedFailure: LocalizedError {
             ),
             owner: "Sample"
         )
+        try registry.register(
+            Command(
+                name: "Sample.throwsPlain",
+                title: CommandText("Throws Plain"),
+                summary: CommandText("Throws undescribed error"),
+                run: { _, _ in throw UndescribedFailure() }
+            ),
+            owner: "Sample"
+        )
+        try registry.register(
+            Command(
+                name: "Sample.throwsBlank",
+                title: CommandText("Throws Blank"),
+                summary: CommandText("Throws blank localized error"),
+                run: { _, _ in throw BlankLocalizedFailure() }
+            ),
+            owner: "Sample"
+        )
         let directReport = CommandReport(
             CommandText("Command failed", translations: ["zh-Hant": "指令執行失敗"]),
             details: ["code": .integer(42)]
@@ -200,8 +224,13 @@ private struct CustomLocalizedFailure: LocalizedError {
             Issue.record("Expected thrown error to become .failed")
             return
         }
-        #expect(!report.message.english.isEmpty)
-        #expect(!report.message.text(in: "zh-Hant").isEmpty)
+        #expect(report.message == CommandText("Disk image could not be read"))
+
+        let plainOutcome = await registry.run("Sample.throwsPlain", caller: .user, context: context)
+        #expect(plainOutcome == .failed(CommandReport(CommandText("Command failed."))))
+
+        let blankOutcome = await registry.run("Sample.throwsBlank", caller: .user, context: context)
+        #expect(blankOutcome == .failed(CommandReport(CommandText("Command failed."))))
 
         let directOutcome = await registry.run("Sample.directFail", caller: .user, context: context)
         #expect(directOutcome == .failed(directReport))

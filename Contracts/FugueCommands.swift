@@ -3,7 +3,22 @@
 
 private func contractOnly() -> Never { fatalError("This is a contract, not the module.") }
 
-/// A text in English and any other languages, keyed by language code (`zh-Hant`).
+/// The language an app shows, with the table it brings for it. A table is keyed by the English sentence.
+public struct CommandLanguage: Hashable, Sendable {
+    public static var english: CommandLanguage { CommandLanguage("en") }
+
+    /// Such as `zh-Hant`.
+    public let code: String
+    public let table: [String: String]
+
+    public init(_ code: String, table: [String: String] = [:]) {
+        self.code = code
+        self.table = table
+    }
+}
+
+/// A text in English. Fugue's own texts bring no translations; a developer's own commands may, keyed by
+/// language code (`zh-Hant`).
 public struct CommandText: Hashable, Sendable {
     public let english: String
     public let translations: [String: String]
@@ -13,8 +28,9 @@ public struct CommandText: Hashable, Sendable {
         self.translations = translations
     }
 
-    /// The translation, or English when that language has none.
-    public func text(in language: String) -> String { contractOnly() }
+    /// The text's own translation, else the one in the language's table, else English. A translation for
+    /// `zh-Hant` also serves `zh-Hant-TW`. An empty translation counts as missing.
+    public func text(in language: CommandLanguage) -> String { contractOnly() }
 }
 
 public enum ParameterType: Hashable, Sendable {
@@ -112,7 +128,8 @@ public struct Command: Sendable {
     public let agentsMayRun: Bool
     /// Nil when the command can run now, otherwise why not.
     public let unavailableReason: @MainActor @Sendable (any CommandContext) -> CommandText?
-    /// An error thrown here becomes `failed`.
+    /// An error thrown here becomes `failed`, with the error's own description as the message, or
+    /// "Command failed." when it has none.
     public let run: @MainActor @Sendable (CommandCall, any CommandContext) async throws -> CommandOutcome
 
     public init(
@@ -176,11 +193,11 @@ public enum MatchLevel: Int, Hashable, Sendable, CaseIterable {
 
 public struct CommandMatch: Hashable, Sendable {
     public let name: String
-    /// In the index's language.
+    /// In the language the registry had when the index was made.
     public let title: String
     /// Nil for an empty query, which lists every command.
     public let level: MatchLevel?
-    /// Why the command cannot run now, in the index's language; nil when it can.
+    /// Why the command cannot run now, in the same language; nil when it can.
     public let unavailableReason: String?
 
     public init(name: String, title: String, level: MatchLevel?, unavailableReason: String?) {
@@ -200,6 +217,13 @@ public struct CommandIndex: Sendable {
 public final class CommandRegistry {
     public init() {}
 
+    /// The language of every index made from now on; English at first. The app sets it when it starts and
+    /// again when the user picks another one. Messages in outcomes are read with `CommandText.text(in:)`.
+    public var language: CommandLanguage {
+        get { contractOnly() }
+        set { contractOnly() }
+    }
+
     /// For apps and extensions, whose owner name may not begin with "Fugue".
     public func register(_ command: Command, owner: String) throws(RegistrationError) { contractOnly() }
     /// For Fugue's own modules.
@@ -210,7 +234,7 @@ public final class CommandRegistry {
 
     /// Every command, retired names included, in order of name.
     public var allCommands: [CommandListing] { contractOnly() }
-    public func index(language: String, context: any CommandContext) -> CommandIndex { contractOnly() }
+    public func index(context: any CommandContext) -> CommandIndex { contractOnly() }
 
     public func run(
         _ name: String, arguments: [String: ParameterValue] = [:], caller: CommandCaller, context: any CommandContext

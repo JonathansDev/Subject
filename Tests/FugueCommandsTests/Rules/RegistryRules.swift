@@ -36,7 +36,7 @@ func plainCommand(_ name: String, title: String = "Title", translations: [String
         #expect(old.replacedBy == "MDView.openDocument")
         let new = try #require(registry.allCommands.first { $0.name == "MDView.openDocument" })
         #expect(new.replacedBy == nil)
-        #expect(registry.index(language: "en", context: context).search("").map(\.name) == ["MDView.openDocument"])
+        #expect(registry.index(context: context).search("").map(\.name) == ["MDView.openDocument"])
     }
 
     @Test func fugueCommandsR1ARetiredNameNeedsAReplacementThatExists() {
@@ -116,12 +116,28 @@ func plainCommand(_ name: String, title: String = "Title", translations: [String
 
     // MARK: Rule 11
 
-    @Test func fugueCommandsR11AMissingTranslationShowsEnglish() async throws {
-        let translated = CommandText("Undo", translations: ["zh-Hant": "復原"])
-        #expect(translated.text(in: "zh-Hant") == "復原")
-        #expect(translated.text(in: "ja") == "Undo")
-        #expect(translated.text(in: "en") == "Undo")
+    @Test func fugueCommandsR11AMissingTranslationShowsEnglish() {
+        let table = ["Undo": "復原", "Redo": ""]
+        let chinese = CommandLanguage("zh-Hant", table: table)
+        #expect(CommandText("Undo").text(in: chinese) == "復原")
+        #expect(CommandText("Redo").text(in: chinese) == "Redo", "an empty translation counts as missing")
+        #expect(CommandText("Cut").text(in: chinese) == "Cut")
+        #expect(CommandText("Undo").text(in: .english) == "Undo")
+        #expect(CommandText("Undo").text(in: CommandLanguage("ja")) == "Undo", "an app may bring no table")
+    }
 
+    @Test func fugueCommandsR11ADevelopersOwnCommandBringsItsTranslations() {
+        let own = CommandText("Open Note", translations: ["zh-Hant": "打開筆記"])
+        #expect(own.text(in: CommandLanguage("zh-Hant")) == "打開筆記")
+        #expect(own.text(in: CommandLanguage("zh-Hant-TW")) == "打開筆記")
+        #expect(own.text(in: CommandLanguage("zh-Hant", table: ["Open Note": "表裡的"])) == "打開筆記")
+        #expect(own.text(in: CommandLanguage("zh-Hans")) == "Open Note")
+        #expect(own.text(in: CommandLanguage("ja", table: ["Open Note": "ノートを開く"])) == "ノートを開く")
+        #expect(own.text(in: .english) == "Open Note")
+    }
+
+    @Test func fugueCommandsR11EveryTextFollowsTheLanguageTheAppPicks() throws {
+        #expect(registry.language == .english)
         try registry.register(
             Command(
                 name: "MDView.openNote", title: CommandText("Open Note"), summary: CommandText("Opens one note"),
@@ -129,8 +145,20 @@ func plainCommand(_ name: String, title: String = "Title", translations: [String
             ),
             owner: "MDView"
         )
-        let match = try #require(registry.index(language: "zh-Hant", context: context).search("open").first)
-        #expect(match.title == "Open Note")
-        #expect(match.unavailableReason == "No note is there")
+        func found(_ query: String) -> CommandMatch? { registry.index(context: context).search(query).first }
+        #expect(found("open")?.title == "Open Note")
+        #expect(found("open")?.unavailableReason == "No note is there")
+
+        let english = registry.index(context: context)
+        registry.language = CommandLanguage("zh-Hant", table: ["Open Note": "打開筆記"])
+        #expect(found("open")?.title == "打開筆記", "the English name still finds it")
+        #expect(found("筆記")?.title == "打開筆記")
+        #expect(found("open")?.unavailableReason == "No note is there")
+        #expect(english.search("open").first?.title == "Open Note", "an index made before keeps its language")
+
+        registry.language = CommandLanguage("ja", table: ["No note is there": "ノートがありません"])
+        #expect(found("open")?.title == "Open Note")
+        #expect(found("open")?.unavailableReason == "ノートがありません")
+        #expect(found("筆記") == nil)
     }
 }

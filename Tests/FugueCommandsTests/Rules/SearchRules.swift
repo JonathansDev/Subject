@@ -32,7 +32,8 @@ private final class SwitchContext: CommandContext {
     }
 
     private func search(_ query: String, language: String = "en") -> [CommandMatch] {
-        registry.index(language: language, context: context).search(query)
+        registry.language = CommandLanguage(language)
+        return registry.index(context: context).search(query)
     }
 
     private func titles(_ query: String, language: String = "en") -> [String] {

@@ -1,5 +1,5 @@
 import Foundation
-import FugueCheck
+@testable import FugueCheck
 import Testing
 
 /// Internal detail tests for the Random, Measure, and Failure subsystems of FugueCheck.
@@ -22,22 +22,125 @@ import Testing
     }
 
     @Test func tierSeedsAreUniqueAndOrderedInSize() {
-        let quick = seeds(for: .quick)
-        let merge = seeds(for: .merge)
-        let complete = seeds(for: .complete)
-        #expect(Set(quick).count == quick.count)
+        let push = seeds(for: .push, environment: [:])
+        let merge = seeds(for: .merge, environment: [:])
+        let step = seeds(for: .step, environment: [:])
+        let phase = seeds(for: .phase, environment: [:])
+        #expect(Set(push).count == push.count)
         #expect(Set(merge).count == merge.count)
-        #expect(merge.count > quick.count)
-        #expect(!complete.isEmpty)
+        #expect(Set(step).count == step.count)
+        #expect(merge.count > push.count)
+        #expect(step.count > merge.count)
+        #expect(phase.count > step.count)
     }
 
-    @Test func checkTierEnvironmentDefaultsToQuickForMissingOrUnknownValues() {
-        #expect(CheckTier(environment: [:]) == .quick)
-        #expect(CheckTier(environment: ["FUGUE_TIER": ""]) == .quick)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "fast"]) == .quick)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "quick"]) == .quick)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "merge"]) == .merge)
-        #expect(CheckTier(environment: ["FUGUE_TIER": "complete"]) == .complete)
+    @Test func checkTierEnvironmentParsesFourTiersAndRejectsUnknownValues() throws {
+        #expect(try CheckTier.parse(environment: [:]) == .push)
+        #expect(try CheckTier.parse(environment: ["FUGUE_TIER": "push"]) == .push)
+        #expect(try CheckTier.parse(environment: ["FUGUE_TIER": "merge"]) == .merge)
+        #expect(try CheckTier.parse(environment: ["FUGUE_TIER": "step"]) == .step)
+        #expect(try CheckTier.parse(environment: ["FUGUE_TIER": "phase"]) == .phase)
+        for invalid in ["", "fast", "quick", "complete", "PUSH"] {
+            do {
+                _ = try CheckTier.parse(environment: ["FUGUE_TIER": invalid])
+                Issue.record("expected CheckTier.parse to reject '\(invalid)'")
+            } catch {
+                let message = error.description
+                for name in ["push", "merge", "step", "phase"] {
+                    #expect(message.contains(name))
+                }
+            }
+        }
+    }
+
+    @Test func parseBaseSeedAndSeedRangeRejectMalformedValues() throws {
+        #expect(try parseBaseSeed(environment: [:]) == 0)
+        #expect(try parseBaseSeed(environment: ["FUGUE_BASE_SEED": "0"]) == 0)
+        #expect(try parseBaseSeed(environment: ["FUGUE_BASE_SEED": "\(UInt64.max)"]) == UInt64.max)
+
+        for badBase in ["", "-1", "+42", " 42", "42 ", "abc", "18446744073709551616"] {
+            #expect(throws: SeedEnvironmentError.self) {
+                _ = try parseBaseSeed(environment: ["FUGUE_BASE_SEED": badBase])
+            }
+            #expect(throws: SeedEnvironmentError.self) {
+                _ = try parseSeeds(
+                    for: .step, environment: ["FUGUE_BASE_SEED": badBase], fileID: "T/A.swift", line: 1
+                )
+            }
+        }
+
+        #expect(try parseSeedRange(environment: [:], count: 51_200) == 0...51_199)
+        #expect(try parseSeedRange(environment: ["FUGUE_SEED_RANGE": "0-0"], count: 51_200) == 0...0)
+        #expect(try parseSeedRange(environment: ["FUGUE_SEED_RANGE": "51199-51199"], count: 51_200) == 51_199...51_199)
+
+        for badRange in [
+            "", "0", "0-", "-10", "-1-5", "1--5", "1-2-3", "10-5",
+            "0-51200", "51200-51200", " 0-10", "0-10 ", "a-b",
+        ] {
+            #expect(throws: SeedEnvironmentError.self) {
+                _ = try parseSeedRange(environment: ["FUGUE_SEED_RANGE": badRange], count: 51_200)
+            }
+            #expect(throws: SeedEnvironmentError.self) {
+                _ = try parseSeeds(
+                    for: .phase, environment: ["FUGUE_SEED_RANGE": badRange], fileID: "T/A.swift", line: 1
+                )
+            }
+        }
+
+        // Fixed tiers ignore environment variables, and step ignores FUGUE_SEED_RANGE.
+        let noisyEnv = ["FUGUE_BASE_SEED": "bad", "FUGUE_SEED_RANGE": "bad"]
+        #expect(try parseSeeds(for: .push, environment: noisyEnv, fileID: "T/A.swift", line: 1) == Array(1...64))
+        #expect(try parseSeeds(for: .merge, environment: noisyEnv, fileID: "T/A.swift", line: 1) == Array(1...256))
+        let stepWithBadRange = try parseSeeds(
+            for: .step, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "bad"],
+            fileID: "T/A.swift", line: 1
+        )
+        #expect(stepWithBadRange.count == 512)
+    }
+
+    @Test func soakShareCoversBothEndsAndThreeWaySplit() throws {
+        let baseEnv = ["FUGUE_BASE_SEED": "7"]
+        let whole = seeds(for: .phase, environment: baseEnv, fileID: "SoakTests/Soak.swift", line: 12)
+        #expect(whole.count == 51_200)
+
+        let first = try #require(whole.first)
+        let last = try #require(whole.last)
+        #expect(
+            seeds(
+                for: .phase, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "0-0"],
+                fileID: "SoakTests/Soak.swift", line: 12
+            ) == [first]
+        )
+        #expect(
+            seeds(
+                for: .phase, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "51199-51199"],
+                fileID: "SoakTests/Soak.swift", line: 12
+            ) == [last]
+        )
+        #expect(
+            seeds(
+                for: .phase, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "0-51199"],
+                fileID: "SoakTests/Soak.swift", line: 12
+            ) == whole
+        )
+
+        let part1 = seeds(
+            for: .phase, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "0-17065"],
+            fileID: "SoakTests/Soak.swift", line: 12
+        )
+        let part2 = seeds(
+            for: .phase, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "17066-34132"],
+            fileID: "SoakTests/Soak.swift", line: 12
+        )
+        let part3 = seeds(
+            for: .phase, environment: ["FUGUE_BASE_SEED": "7", "FUGUE_SEED_RANGE": "34133-51199"],
+            fileID: "SoakTests/Soak.swift", line: 12
+        )
+        #expect(part1 + part2 + part3 == whole)
+
+        // Two calls on the same line of one file produce the same seeds.
+        let pair = (seeds(for: .step, environment: baseEnv), seeds(for: .step, environment: baseEnv))
+        #expect(pair.0 == pair.1)
     }
 
     // MARK: TextGenerator
