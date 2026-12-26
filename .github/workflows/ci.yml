@@ -424,6 +424,16 @@ jobs:
           source Scripts/CI-Helpers.zsh
           quiet_build "Test build" swift build --build-tests $testing_build_flags
           quiet_build "Test tool build" swift build --product FugueCI $testing_build_flags
+          # In these tiers a test against a reference model draws thousands of seeds, more than an
+          # unoptimised build gets through in time. It runs from an optimised one there; the push and
+          # merge tiers run it unoptimised like every other test.
+          if [[ $TIER == (step|phase) ]]; then
+            grep -rhA1 --include='*.swift' 'use: \.reference' Tests | sed -nE 's/.*func ([A-Za-z0-9_]+).*/\1/p' \
+              > "$RUNNER_TEMP/optimised-names.txt"
+            [[ -s "$RUNNER_TEMP/optimised-names.txt" ]] || { print "Found no test against a reference model."; exit 1 }
+            quiet_build "Optimised test build" swift build --build-tests -c release -Xswiftc -enable-testing \
+              --scratch-path "$RUNNER_TEMP/optimised" $testing_build_flags
+          fi
           print "The tests build."
 
       - name: Tests
@@ -452,6 +462,9 @@ jobs:
             *) limit=600 ;;
           esac
           print -rl -- $tests >| "$RUNNER_TEMP/tests.txt"
+          if [[ $TIER == (step|phase) ]]; then
+            export FUGUE_OPTIMISED_NAMES=$RUNNER_TEMP/optimised-names.txt FUGUE_OPTIMISED_BUILD=$RUNNER_TEMP/optimised
+          fi
           start=$SECONDS
           zsh Scripts/Run-Tests.zsh "$RUNNER_TEMP/tests.txt" "$RUNNER_TEMP/tests" 3 $limit
           cat "$RUNNER_TEMP/tests/output.txt" >> $log
@@ -543,6 +556,26 @@ jobs:
             exit 1
           fi
           print "$(wc -l < "$RUNNER_TEMP/measurements.txt" | tr -d ' ') measurements."
+
+      # Only on this temporary branch: main and this version in turn on this Mac. The old side takes this
+      # side's measurements, so both measure the same things.
+      - name: Compare speed
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && matrix.part == 1 && github.ref_name == 'speed-j' }}
+        env:
+          FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
+          OLD: 8c1e1b579888d212eaed0b2d657fb964d34a9165
+        run: |
+          old=$RUNNER_TEMP/old-version
+          git init -q $old
+          git -C $old fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" $OLD
+          git -C $old checkout -q FETCH_HEAD
+          printf '%s\n' "$FUGUE_KEY" | zsh $old/Scripts/Open-Core.zsh
+          cp Benchmarks/FugueText/*.swift $old/Benchmarks/FugueText/
+          env -u FUGUE_KEY zsh Scripts/Compare-Speed.zsh $old $PWD 10
+
+      - name: Optimised reference tests
+        if: ${{ !cancelled() && steps.testbuild.outcome == 'success' && matrix.part == 1 && github.ref_name == 'speed-j' }}
+        run: zsh Tests/FugueTextTests/Mutants/Optimised-Times.zsh
 
       # It is a package of its own, so nothing it depends on reaches the framework. Both generations
       # must build it; its tests change only with it, so a push does without them.

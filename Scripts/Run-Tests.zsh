@@ -10,6 +10,9 @@
 # passed-now.txt (function names), failed-ids.txt and failed-names.txt. A test that runs longer than
 # <seconds> is stopped with all it started and has failed. It prints nothing; its output names tests
 # of the sealed core.
+#
+# Tests whose function names stand in the file $FUGUE_OPTIMISED_NAMES, one per line, run from the
+# optimised build in the folder $FUGUE_OPTIMISED_BUILD; the others from the usual one.
 
 emulate -L zsh
 setopt pipe_fail extended_glob
@@ -24,12 +27,16 @@ if [[ $1 == --one ]]; then
   name=${${id##*/}%%\(*}
   pattern=${${${id//./\\.}//\(/\\(}//\)/\\)}
   output=$folder/one/$number.txt
+  build=()
+  if [[ -n $FUGUE_OPTIMISED_NAMES ]] && grep -qxF -- $name $FUGUE_OPTIMISED_NAMES; then
+    build=(-c release --scratch-path $FUGUE_OPTIMISED_BUILD)
+  fi
   perl -e '
     my $seconds = shift; my $child = fork();
     if ($child == 0) { setpgrp(0, 0); exec @ARGV; exit 127 }
     $SIG{ALRM} = sub { kill "KILL", -$child; print "Stopped after $seconds seconds.\n"; waitpid($child, 0); exit 124 };
     alarm $seconds; waitpid($child, 0); exit($? == 0 ? 0 : 1);
-  ' $seconds swift test --skip-build --ignore-lock --disable-xctest --filter $pattern >| $output 2>&1
+  ' $seconds swift test $build --skip-build --ignore-lock --disable-xctest --filter $pattern >| $output 2>&1
   succeeded=$(( $? == 0 ))
   # A filter that matches nothing also exits with 0, so the test must have started.
   if (( succeeded )) && [[ $(<$output) == *"Test $name("*") started"* ]]; then : >| $folder/one/$number.passed; fi
