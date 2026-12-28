@@ -34,15 +34,22 @@ enum RulesCommand {
         }
         blocking = !lines.isEmpty
 
-        var found: Set<String> = []
+        // Each rule test with the test targets that hold one of its name.
+        var targets: [String: Set<String>] = [:]
         var knownSpecs: Set<String> = []
         for file in files where file.relativePath.hasSuffix(".swift") {
+            let target = String(file.relativePath.prefix { $0 != "/" })
             for name in RuleTestName.functionNames(in: try Files.text(of: file.url)) {
                 if let rule = RuleTestName(name) {
-                    found.insert(name)
+                    targets[name, default: []].insert(target)
                     knownSpecs.insert(rule.spec)
                 }
             }
+        }
+        let found = Set(targets.keys)
+        // Only a test's target says whether its name may be read, for a sealed one may prove an open spec's rules.
+        func labels(_ name: String) -> [String] {
+            (targets[name] ?? []).sorted().map { label(test: name, isSealed: isSealed($0, sealed)) }
         }
 
         for spec in gates where !knownSpecs.contains(spec) {
@@ -52,12 +59,14 @@ enum RulesCommand {
 
         // A rule test that no longer exists left through a change to a rule file, which the fingerprints judge.
         let stopped = passedBefore.intersection(found).subtracting(passedNow).sorted()
-        for name in stopped { appendUnique("\(label(test: name, sealed)) no longer passes", to: &lines) }
+        for name in stopped {
+            for label in labels(name) { appendUnique("\(label) no longer passes", to: &lines) }
+        }
         blocking = blocking || !stopped.isEmpty
 
         let neverPassed = found.subtracting(passedNow).subtracting(passedBefore).sorted()
         for name in neverPassed {
-            appendUnique("\(label(test: name, sealed)) has never passed", to: &lines)
+            for label in labels(name) { appendUnique("\(label) has never passed", to: &lines) }
             if let rule = RuleTestName(name), gateSet.contains(rule.spec) {
                 blocking = true
             }
@@ -73,15 +82,17 @@ enum RulesCommand {
     /// A rule file's path, or for a sealed spec's test folder only where it is, since file names say what
     /// the sealed rules are about.
     private static func label(_ path: String, _ sealed: Set<String>) -> String {
-        guard let folder = path.split(separator: "/").first,
-            sealed.contains(where: { folder == "\($0)Tests" })
-        else { return path }
+        guard let folder = path.split(separator: "/").first.map(String.init), isSealed(folder, sealed) else { return path }
         return "\(folder)/Rules/(a file)"
     }
 
-    /// A rule test's name, or for a sealed spec only its spec and rule numbers.
-    private static func label(test name: String, _ sealed: Set<String>) -> String {
-        guard let rule = RuleTestName(name), sealed.contains(rule.spec) else { return name }
+    private static func isSealed(_ target: String, _ sealed: Set<String>) -> Bool {
+        sealed.contains { target == "\($0)Tests" }
+    }
+
+    /// A rule test's name, or for one in a sealed target only its spec and rule numbers.
+    private static func label(test name: String, isSealed: Bool) -> String {
+        guard isSealed, let rule = RuleTestName(name) else { return name }
         return rule.ruleLabel
     }
 

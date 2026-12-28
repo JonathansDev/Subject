@@ -152,7 +152,12 @@ jobs:
 
           if [ "$daily" = true ]; then
             if [ "$EVENT" = schedule ] || [ -z "$PRETEND_CHANGED" ]; then
-              before=$(git rev-list -1 --first-parent --before='25 hours ago' origin/main)
+              # GitHub starts the daily run hours late and some days not at all, so it looks at what changed since
+              # the last daily run, not since yesterday. The first one ever looks back 25 hours.
+              before=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event schedule --limit 5 \
+                --json databaseId,headSha --jq "[.[] | select(.databaseId < $GITHUB_RUN_ID)][0].headSha // empty")
+              git merge-base --is-ancestor "$before" origin/main 2> /dev/null || before=
+              [ -n "$before" ] || before=$(git rev-list -1 --first-parent --before='25 hours ago' origin/main)
               [ -n "$before" ] || before=$(git hash-object -t tree /dev/null)
               files=$(git diff --name-only "$before" origin/main)
               changed=$(echo "$files" | sed -n 's|^Sources/\([^/]*\)/.*|\1|p')
@@ -168,7 +173,7 @@ jobs:
             busy=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event workflow_dispatch --limit 50 \
               --json databaseId,status --jq "[.[] | select(.status != \"completed\" and .databaseId != $GITHUB_RUN_ID)] | length")
             if [ "$EVENT" != schedule ] && [ "$PRETEND_BUSY" = true ]; then busy=1; fi
-            if [ -z "$specs" ]; then run=false; echo "No module changed on main in the last 25 hours."; fi
+            if [ -z "$specs" ]; then run=false; echo "No module changed on main since the last daily run."; fi
             if [ "$busy" -gt 0 ]; then run=false; echo "A step or phase run started by hand is under way."; fi
           elif [ "$tier" = step ]; then
             specs=$INPUT_SPEC
@@ -391,23 +396,7 @@ jobs:
           FUGUE_KEY: ${{ secrets.FUGUE_KEY }}
         run: |
           mkdir -p "$RUNNER_TEMP/previous"
-          runs=(${(f)"$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status success --limit 10 --json databaseId --jq '.[].databaseId' || true)"})
-          for id in $runs; do
-            if [[ $id == $GITHUB_RUN_ID ]]; then continue; fi
-            if gh run download $id --repo "$GITHUB_REPOSITORY" --name "Passed tests ${{ matrix.runner }}" --dir "$RUNNER_TEMP/previous" > /dev/null 2>&1; then
-              gh run download $id --repo "$GITHUB_REPOSITORY" --name "Measurements ${{ matrix.runner }}" --dir "$RUNNER_TEMP/previous" > /dev/null 2>&1 || true
-              # Both lists are uploaded sealed, because they name the sealed core's tests and measurements.
-              for list in passed-now measurements; do
-                sealed=$RUNNER_TEMP/previous/$list.sealed
-                if [[ -f $sealed ]]; then
-                  printf '%s\n' "$FUGUE_KEY" | swift Scripts/Seal.swift open Results "$sealed" "$RUNNER_TEMP/previous/$list.txt"
-                fi
-              done
-              print "Compared with the last successful run on main."
-              exit 0
-            fi
-          done
-          print "No earlier successful run on main to compare with."
+          zsh Scripts/Previous-Results.zsh ${{ matrix.runner }} "$RUNNER_TEMP/previous"
 
       - name: Release build
         id: release
@@ -424,6 +413,16 @@ jobs:
           source Scripts/CI-Helpers.zsh
           quiet_build "Test build" swift build --build-tests $testing_build_flags
           quiet_build "Test tool build" swift build --product FugueCI $testing_build_flags
+          # In these tiers a test against a reference model draws thousands of seeds, more than an
+          # unoptimised build gets through in time. It runs from an optimised one there; the push and
+          # merge tiers run it unoptimised like every other test.
+          if [[ $TIER == (step|phase) ]]; then
+            grep -rhA1 --include='*.swift' 'use: \.reference' Tests | sed -nE 's/.*func ([A-Za-z0-9_]+).*/\1/p' \
+              > "$RUNNER_TEMP/optimised-names.txt"
+            [[ -s "$RUNNER_TEMP/optimised-names.txt" ]] || { print "Found no test against a reference model."; exit 1 }
+            quiet_build "Optimised test build" swift build --build-tests -c release -Xswiftc -enable-testing \
+              --scratch-path "$RUNNER_TEMP/optimised" $testing_build_flags
+          fi
           print "The tests build."
 
       - name: Tests
@@ -452,6 +451,9 @@ jobs:
             *) limit=600 ;;
           esac
           print -rl -- $tests >| "$RUNNER_TEMP/tests.txt"
+          if [[ $TIER == (step|phase) ]]; then
+            export FUGUE_OPTIMISED_NAMES=$RUNNER_TEMP/optimised-names.txt FUGUE_OPTIMISED_BUILD=$RUNNER_TEMP/optimised
+          fi
           start=$SECONDS
           zsh Scripts/Run-Tests.zsh "$RUNNER_TEMP/tests.txt" "$RUNNER_TEMP/tests" 3 $limit
           cat "$RUNNER_TEMP/tests/output.txt" >> $log
@@ -509,7 +511,8 @@ jobs:
         if: ${{ !cancelled() && steps.buildtool.outcome == 'success' && steps.tests.outcome == 'success' }}
         continue-on-error: ${{ needs.plan.outputs.mode == 'explore' }}
         env:
-          RULE_FINGERPRINTS: ${{ vars.RULE_FINGERPRINTS }}
+          # A secret, not a variable: the log prints a step's variables, and these name the sealed rule files.
+          RULE_FINGERPRINTS: ${{ secrets.RULE_FINGERPRINTS }}
         run: |
           source Scripts/CI-Helpers.zsh
           print -r -- "$RULE_FINGERPRINTS" > "$RUNNER_TEMP/fingerprints.txt"
@@ -770,13 +773,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.plan.outputs.tier != 'phase' }}
+        if: ${{ success() && (github.ref == 'refs/heads/main' || needs.plan.outputs.tier == 'merge') && needs.plan.outputs.tier != 'phase' }}
         with:
           name: Passed tests ${{ matrix.runner }}
           path: ${{ runner.temp }}/passed-now.sealed
           retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.plan.outputs.tier != 'phase' }}
+        if: ${{ success() && (github.ref == 'refs/heads/main' || needs.plan.outputs.tier == 'merge') && needs.plan.outputs.tier != 'phase' }}
         with:
           name: Measurements ${{ matrix.runner }}
           path: ${{ runner.temp }}/measurements.sealed
@@ -820,7 +823,8 @@ jobs:
       - name: Build the mutation tool
         run: |
           source Scripts/CI-Helpers.zsh
-          quiet_build "FugueMutate build" swift build -c release --package-path Tools/FugueMutate
+          quiet_build "FugueMutate build" swift build -c release --package-path Tools/FugueMutate \
+            --only-use-versions-from-resolved-file
           print "MUTATE=$(swift build -c release --package-path Tools/FugueMutate --show-bin-path)/FugueMutate" >> "$GITHUB_ENV"
       # A gate runs every mutant again; other runs keep the results of code and tests that did not change.
       - name: Earlier results

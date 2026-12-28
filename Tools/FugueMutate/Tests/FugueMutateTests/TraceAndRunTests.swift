@@ -722,6 +722,20 @@ import Testing
         }
     }
 
+    /// `swift test` once lost every line between the start of the run and a test's end.
+    @Test func aTestThatLostItsStartLineStillCounts() {
+        let id = "SampleTests.S/seeded(seed:)"
+        func output(_ line: String) -> String { "◇ Test run started.\n\(line)\n✔ Test run with 1 test in 1 suite passed" }
+        let passed = output("✔ Test seeded(seed:) with 64 test cases passed after 0.273 seconds.")
+        #expect(TestOutputParser.classifyTestOutput(passed, testID: id).started)
+        let failed = output("✘ Test seeded(seed:) with 64 test cases failed after 0.273 seconds with 1 issue.")
+        #expect(TestOutputParser.classifyTestOutput(failed, testID: id).started)
+        let skipped = TestOutputParser.classifyTestOutput(output("➜ Test seeded(seed:) skipped."), testID: id)
+        #expect(!skipped.started && skipped.skipped)
+        let another = TestOutputParser.classifyTestOutput(output("✔ Test unseeded(seed:) passed after 0.1 seconds."), testID: id)
+        #expect(!another.matched)
+    }
+
     @Test func tracerNonZeroExitRequiresStartedOrCrashOutput() throws {
         let root = try makeTempWorkspace(source: FindingTests.sampleSource)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -63,10 +63,22 @@ source_path() { # scratch path; the compiler may name it under /private
   print -r -- $file
 }
 
+# Prints nothing for a path the public may read, else what may be said about it instead.
+sealed_line() { # path in the repository
+  local entry module
+  for entry in ${(f)"$(<$root/Scripts/Core-Paths)"}; do
+    [[ $1 == $entry || $1 == $entry/* ]] || continue
+    module=${${${entry#*/}%%/*}%.swift}
+    print -r -- "${module%Tests}: build error, details in the sealed log"
+    return
+  done
+}
+
 # Compiler diagnostics without the source lines the compiler prints under them, its colours and
 # links, or the command lines of failed compiler runs.
+# A line about a sealed file, or one that does not say which file it is about, keeps only that there is an error.
 diagnostics() { # file
-  local line esc=$'\e'
+  local line hidden esc=$'\e'
   local -A seen
   for line in ${(f)"$(<$1)"}; do
     line=${line//${esc}\[[0-9;]#m/}
@@ -74,10 +86,14 @@ diagnostics() { # file
     line=${line#\`- }
     if [[ $line == (#b)(/[^:]##.swift)(:<->:<->: (error|warning|note): *) ]]; then
       line=$(source_path $match[1])$match[2]
+      hidden=$(sealed_line ${line%%:*})
+      line=${hidden:-$line}
     elif [[ $line == macro\ expansion\ [^:]##:<->:<->:\ (error|warning):\ * ]]; then
-      :
+      line="error in a macro expansion, details in the sealed log"
     elif [[ $line == (#b)error:\ SwiftCompile\ *\ (/[^ ]##.swift)\ failed* ]]; then
-      line="error: could not compile $(source_path $match[1])"
+      line=$(source_path $match[1])
+      hidden=$(sealed_line $line)
+      line=${hidden:-"error: could not compile $line"}
     elif [[ $line == error:\ * ]]; then
       line=${line%% Command line:*}
     else

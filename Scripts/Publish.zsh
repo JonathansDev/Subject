@@ -41,7 +41,9 @@ rm -rf $copy/$^private
 
 core=()
 for path_in_core in ${(f)"$(<$root/Scripts/Core-Paths)"}; do
-  [[ -e $copy/$path_in_core ]] && core+=($path_in_core)
+  # A core path that was renamed or left out of the copy would go out readable, so it stops here.
+  [[ -e $copy/$path_in_core ]] || fail "Scripts/Core-Paths names $path_in_core, which this commit does not hold"
+  core+=($path_in_core)
 done
 if (( ${#core} )); then
   COPYFILE_DISABLE=1 tar -cf $work/core.tar -C $copy $core || fail "could not pack the core"
