@@ -4,7 +4,8 @@
 # (Scripts/Read-Log.zsh).
 #
 # Four tiers, all in the `checks` job below:
-#   push      every push, on xcode-27 only
+#   push      every push to a branch without an open pull request, on xcode-27 only; with one, the merge
+#             tier checks the same version and more
 #   merge     pull requests into main, on xcode-27 and macos-26; both are required checks
 #   step      one spec finished: by hand with `spec`, and once a day for the specs whose module
 #             changed on main; new seeds, on both generations
@@ -70,7 +71,8 @@ concurrency:
 jobs:
   contracts:
     name: Contracts
-    if: ${{ !github.event.repository.private && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -106,6 +108,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       run: ${{ steps.plan.outputs.run }}
       tier: ${{ steps.plan.outputs.tier }}
@@ -147,6 +150,16 @@ jobs:
                 *) stop "The tier is step, phase or daily." ;;
               esac ;;
           esac
+          # With a pull request open, its own run checks this version. Publish.zsh opens a new one right after its
+          # push, so a branch without one is looked at twice. When GitHub does not answer, the checks run.
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF_NAME" != main ]; then
+            pulls() {
+              gh pr list --repo "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --base main --state open \
+                --json number --jq length || echo 0
+            }
+            if [ "$(pulls)" = 0 ]; then sleep 40; fi
+            if [ "$(pulls)" != 0 ]; then run=false; echo "The pull request of this branch checks this version."; fi
+          fi
           # Every spec with a module of its own; FugueCheckTiers has none and is only judged at a gate.
           modules=$(sed -n 's/^\([A-Za-z]*\):.*/\1/p' Coverage/Rules.txt | grep -v '^FugueCheckTiers$')
 
