@@ -16,12 +16,18 @@ phase=$(<$root/Scripts/Phase)
 work=$(mktemp -d) || exit 1
 trap 'rm -rf $work' EXIT
 gh run download $1 --repo JonathansDev/$phase --dir $work >/dev/null || fail "could not download the run's artifacts"
-# A run on main also keeps its result lists, sealed under another label for the next run to read.
-logs=($work/**/*.sealed~*/(passed-now|measurements).sealed)
-(( ${#logs} )) || fail "the run kept no sealed log"
-for sealed in $logs; do
-  security find-generic-password -s "Fugue $phase Key" -w 2>/dev/null \
-    | swift $root/Scripts/Seal.swift open Log $sealed $work/open.txt || fail "could not open ${sealed:t}"
-  print -r -- "==== ${sealed:t:r}"
-  cat $work/open.txt
+# A run also keeps results for later runs, sealed under another label; those are named and left closed.
+sealed_files=($work/**/*.sealed)
+(( ${#sealed_files} )) || fail "the run kept no sealed file"
+opened=0
+for sealed in $sealed_files; do
+  if security find-generic-password -s "Fugue $phase Key" -w 2>/dev/null \
+    | swift $root/Scripts/Seal.swift open Log $sealed $work/open.txt 2>/dev/null; then
+    print -r -- "==== ${sealed:t:r}"
+    cat $work/open.txt
+    opened=1
+  else
+    print -u2 -r -- "Not a log, or sealed with another key: ${sealed:h:t}/${sealed:t}"
+  fi
 done
+(( opened )) || fail "none of the run's sealed files opens as a log"

@@ -2,11 +2,28 @@ import Foundation
 
 /// Turns a test log into the report CI prints: optional tier/base-seed/mode header first, then
 /// broken rules, then known issues, measurements and their warnings, then how long the tier took.
-/// Nothing else of the log is printed, because CI's log is public. For a sealed spec a failed line
-/// stops at `failed`, and measurements print only whether they passed, failed, or slowed down.
+/// Nothing else of the log is printed, because CI's log is public. Of a sealed module a failed line
+/// stops at `failed`, a known issue keeps only its to-do, and measurements print only whether they
+/// passed, failed, or slowed down.
+///
+/// Whose lines they are is said by the header before them, `== <Module>Tests.<suite>/<test>` or
+/// `== <Module>Benchmarks`: a sealed module's tests may prove another spec's rules. A line that names a
+/// sealed spec is hidden under any header.
 enum ReportCommand {
     private static let tiers: Set<String> = ["push", "merge", "step", "phase"]
     private static let modes: Set<String> = ["explore", "gate"]
+
+    /// The module a header names, nil for any other line. An unknown header changes nothing, so what
+    /// follows a sealed test stays hidden until another module is named.
+    private static func moduleOfHeader(_ line: String) throws -> String? {
+        guard line.hasPrefix("== ") else { return nil }
+        // A test's own environment may stand before its name.
+        let header = try NSRegularExpression(
+            pattern: #"^== (?:(?:[A-Z_]+=[^ ]+ )?([A-Za-z][A-Za-z0-9]*)Tests\.[^/]+/.+|([A-Za-z][A-Za-z0-9]*)Benchmarks)$"#)
+        guard let match = header.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        let module = Range(match.range(at: 1), in: line) ?? Range(match.range(at: 2), in: line)
+        return module.map { String(line[$0]) }
+    }
 
     static func run(_ arguments: [String]) throws -> CommandResult {
         let options = try Arguments(
@@ -39,12 +56,27 @@ enum ReportCommand {
         var measurements: [String] = []
         var lastSealedPassed: (index: Int, ruleLabel: String)?
         let swiftTestingPrefix = "✘ Test "
+        var currentModule: String?
+        // Either one is enough: a line may name a sealed spec under an open module's header, or under one that
+        // has not been seen to end.
+        func isHidden(_ spec: String) -> Bool {
+            sealed.contains(spec) || currentModule.map(sealed.contains) == true
+        }
         for line in Files.lines(of: log) {
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.isEmpty { continue }
+            if let module = try moduleOfHeader(line) {
+                currentModule = module
+                lastSealedPassed = nil
+                continue
+            }
             let whole = NSRange(text.startIndex..., in: text)
             if text.hasPrefix("Known issue: ") {
-                appendUnique(text, to: &issues)
+                if let currentModule, sealed.contains(currentModule) {
+                    appendUnique(text.split(separator: " ").prefix(3).joined(separator: " "), to: &issues)
+                } else {
+                    appendUnique(text, to: &issues)
+                }
                 lastSealedPassed = nil
             } else if let match = measured.firstMatch(in: text, range: whole),
                 let specRange = Range(match.range(at: 1), in: text),
@@ -55,9 +87,10 @@ enum ReportCommand {
                 let spec = String(text[specRange])
                 let ruleLabel = "\(spec) \(text[nounRange]) \(text[numbersRange])"
                 let outcome = String(text[outcomeRange])
-                if sealed.contains(spec) {
+                if isHidden(spec) {
                     measurements.append("\(ruleLabel): a measurement \(outcome)")
-                    lastSealedPassed = outcome == "passed"
+                    lastSealedPassed =
+                        outcome == "passed"
                         ? (index: measurements.count - 1, ruleLabel: ruleLabel)
                         : nil
                 } else {
@@ -69,7 +102,7 @@ enum ReportCommand {
                     let specRange = Range(match.range(at: 1), in: text),
                     let nounRange = Range(match.range(at: 2), in: text),
                     let numbersRange = Range(match.range(at: 3), in: text),
-                    sealed.contains(String(text[specRange]))
+                    isHidden(String(text[specRange]))
                 {
                     let ruleLabel = "\(text[specRange]) \(text[nounRange]) \(text[numbersRange])"
                     let slowerLine = "\(ruleLabel): a measurement passed, slower than last time"
@@ -82,8 +115,8 @@ enum ReportCommand {
                 } else {
                     let afterWarning = text.dropFirst("Warning: ".count).trimmingCharacters(in: .whitespaces)
                     let firstWord = String(afterWarning.prefix { $0.isLetter || $0.isNumber })
-                    if sealed.contains(firstWord) {
-                        measurements.append("\(firstWord): a measurement passed, slower than last time")
+                    if isHidden(firstWord) {
+                        measurements.append("\(currentModule ?? firstWord): a measurement passed, slower than last time")
                     } else {
                         appendUnique(text, to: &measurements)
                     }
@@ -94,7 +127,7 @@ enum ReportCommand {
                 let nameRange = Range(match.range(at: 1), in: text),
                 let rule = RuleTestName(String(text[nameRange]))
             {
-                if sealed.contains(rule.spec) {
+                if isHidden(rule.spec) {
                     appendUnique(rule.failedLine, to: &failures)
                 } else {
                     let rest = text.dropFirst(swiftTestingPrefix.count)
@@ -105,7 +138,7 @@ enum ReportCommand {
                 let spec = Range(match.range(at: 1), in: text), let noun = Range(match.range(at: 2), in: text),
                 let numbers = Range(match.range(at: 3), in: text)
             {
-                if sealed.contains(String(text[spec])) {
+                if isHidden(String(text[spec])) {
                     appendUnique("\(text[spec]) \(text[noun]) \(text[numbers]) failed", to: &failures)
                 } else {
                     appendUnique(String(text[spec.lowerBound...]), to: &failures)

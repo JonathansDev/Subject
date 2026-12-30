@@ -65,7 +65,8 @@ public enum TestOutputParser {
         for rawLine in output.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.contains(marker) {
-                if line.contains(" started") {
+                // `swift test` now and then loses the lines that say a test started, so its end counts too.
+                if [" started", " passed after ", " failed after ", " recorded an issue"].contains(where: { line.contains($0) }) {
                     started = true
                 }
                 if line.contains(" skipped") {

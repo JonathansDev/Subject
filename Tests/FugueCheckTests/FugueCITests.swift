@@ -345,6 +345,26 @@ import Testing
         #expect(result.status == 1)
     }
 
+    /// A sealed target also holds tests of rules from an open spec, and their names say what it does.
+    @Test func rulesATestInASealedTargetShowsOnlyItsRuleWhateverItsSpec() throws {
+        let sealedFile = "@Test func sampleR3SecretTopic() {}\n@Test func sampleR4SecretToo() {}\n"
+        let openFile = "@Test func sampleR5Open() {}\n@Test func sealedR6Open() {}\n"
+        let root = try folder([
+            "Tests/SealedTests/Rules/Secret.swift": sealedFile, "Tests/SampleTests/Rules/A.swift": openFile,
+        ])
+        let list =
+            "\(fingerprint(sealedFile))  SealedTests/Rules/Secret.swift\n"
+            + "\(fingerprint(openFile))  SampleTests/Rules/A.swift\n"
+        let result = try rulesRun(
+            root, fingerprints: list, now: "", before: "sampleR3SecretTopic()\nsampleR5Open()\n", "--sealed", "Sealed")
+        #expect(
+            result.lines == [
+                "Sample rule 3 no longer passes", "sampleR5Open no longer passes",
+                "Sample rule 4 has never passed", "sealedR6Open has never passed",
+            ])
+        #expect(result.status == 1)
+    }
+
     @Test func rulesGatesOnlyNamedSpecsDistinguishesTiersAndRejectsUnknownSpec() throws {
         let checkFile = "@Test func fugueCheckR1Passes() {}\n"
         let tiersFile = "@Test func fugueCheckTiersR5Pending() {}\n"
@@ -442,6 +462,67 @@ import Testing
         #expect(result.lines[3] == "Tier merge took 5 s")
     }
 
+    /// The same failing test in an open and in a sealed target. Only the open one may show its name and values.
+    @Test func reportATestInASealedTargetShowsOnlyItsRuleWhateverItsSpec() throws {
+        let failure = """
+            ✘ Test sampleR1Works() recorded an issue at A.swift:3:5: Expectation failed: (secret → 2) == 3
+              ↳ Sample rule 2 failed: expected "secret", got ""
+            Sample rule 3: open the secret, input 5 lines, 99th percentile 0.42 ms, target 1.00 ms, passed
+            Known issue: FG-9 the secret flickers
+
+            """
+        let open = try report("== SampleTests.Rules/sampleR1Works()\n" + failure, "--sealed", "Sealed")
+        #expect(
+            open.lines == [
+                "Sample rule 1 failed: sampleR1Works() recorded an issue at A.swift:3:5: Expectation failed: (secret → 2) == 3",
+                "Sample rule 2 failed: expected \"secret\", got \"\"",
+                "Known issue: FG-9 the secret flickers",
+                "Sample rule 3: open the secret, input 5 lines, 99th percentile 0.42 ms, target 1.00 ms, passed",
+                "Tier merge took 5 s",
+            ])
+
+        let hidden = [
+            "Sample rule 1 failed", "Sample rule 2 failed", "Known issue: FG-9",
+            "Sample rule 3: a measurement passed", "Tier merge took 5 s",
+        ]
+        let headers = ["== SealedTests.Rules/sampleR1Works()", "== FUGUE_CORPUS=/files/a.txt SealedTests.Rules/sampleR1Works()"]
+        for header in headers {
+            #expect(try report("\(header)\n\(failure)", "--sealed", "Sealed").lines == hidden)
+        }
+        // Words a test prints cannot end its part of the log.
+        #expect(try report("\(headers[0])\n== not a test\n\(failure)", "--sealed", "Sealed").lines == hidden)
+    }
+
+    /// A line that names a sealed spec stays hidden even under an open target's header.
+    @Test func reportASealedSpecStaysHiddenInAnOpenTarget() throws {
+        let log = """
+            == SampleTests.Rules/sampleR1Works()
+            Sealed rule 2 failed: expected "secret", got ""
+            Sealed rule 3: open the secret, input 5 lines, 99th percentile 0.42 ms, target 1.00 ms, passed
+
+            """
+        #expect(
+            try report(log, "--sealed", "Sealed").lines == [
+                "Sealed rule 2 failed", "Sealed rule 3: a measurement passed", "Tier merge took 5 s",
+            ])
+    }
+
+    /// What follows a sealed target's tests, such as an open module's measurements, is judged on its own.
+    @Test func reportWhatComesAfterASealedTargetIsShownAgain() throws {
+        let measured = "Sample rule 3: open, input 5 lines, 99th percentile 0.42 ms, target 1.00 ms, passed"
+        let sealed = "Sealed rule 4: open the secret, input 5 lines, 99th percentile 0.42 ms, target 1.00 ms, passed"
+        let log = """
+            == SealedTests.Rules/sampleR1Works()
+            == SampleBenchmarks
+            \(measured)
+            == SealedBenchmarks
+            \(sealed)
+
+            """
+        let result = try report(log, "--sealed", "Sealed")
+        #expect(result.lines == [measured, "Sealed rule 4: a measurement passed", "Tier merge took 5 s"])
+    }
+
     @Test func reportKeepsFourRoundMeasurementWithAttemptAndWarning() throws {
         let measured =
             "FugueCommands rule 10: search per keystroke, input 1,000 random commands, 99th percentile 0.44 ms "
@@ -534,12 +615,13 @@ import Testing
     }
 
     @Test func mutationReportTreatsMutantOnOnlyOneGenerationAsNotRunOnTheOther() throws {
-        let gen26 = [
-            mutantLine(1, "caught", generation: "macos-26"),
-            mutantLine(2, "caught", generation: "macos-26"),
-            mutantLine(3, "survived", generation: "macos-26"),
-            mutantLine(4, "notCompiled", generation: "macos-26"),
-        ].joined(separator: "\n") + "\n"
+        let gen26 =
+            [
+                mutantLine(1, "caught", generation: "macos-26"),
+                mutantLine(2, "caught", generation: "macos-26"),
+                mutantLine(3, "survived", generation: "macos-26"),
+                mutantLine(4, "notCompiled", generation: "macos-26"),
+            ].joined(separator: "\n") + "\n"
         let gen27 = mutantLine(1, "caught", generation: "macos-27") + "\n"
 
         let root = try folder([
@@ -621,9 +703,12 @@ import Testing
         let secretFunction = "InternalRope.secretJoin(_:)"
         let secretTest = "SecretCoreTests.Rules/secretCoreR1Hidden()"
         let secretStatement = "deadbeefcafe"
-        let badLine = #"{"id":"000000000002","path":"\#(secretPath)","function":"\#(secretFunction)","tests":["\#(secretTest)"],"statement":"\#(secretStatement)","result":"notAValidResult"}"#
+        let badLine =
+            #"{"id":"000000000002","path":"\#(secretPath)","function":"\#(secretFunction)","tests":["\#(secretTest)"],"statement":"\#(secretStatement)","result":"notAValidResult"}"#
         let root = try folder([
-            "results.jsonl": mutantLine(1, "caught", path: secretPath, function: secretFunction, tests: [secretTest], statement: secretStatement) + "\n" + badLine + "\n",
+            "results.jsonl": mutantLine(
+                1, "caught", path: secretPath, function: secretFunction, tests: [secretTest], statement: secretStatement) + "\n" + badLine
+                + "\n",
             "Equivalent.txt": "",
         ])
 
